@@ -221,3 +221,9 @@ __marimo__/
 .knowledge_store/
 .embak/
 logs/
+
+# Local assistant settings
+.claude/
+CLAUDE.md
+.gemini/
+GEMINI.md
