@@ -59,7 +59,7 @@ beats:
 clocks:
   - name: The Fraying
     segments: 6
-    advances_when: the player overexerts, handles high-tier memory, or marks Stress
+    advances_when: the player overexerts or handles high-tier memory
     when_full: they slip from Fraying into Eroding (Dreg Condition, stage 2)
   - name: The Clade Closes In
     segments: 4

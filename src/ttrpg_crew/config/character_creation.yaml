@@ -1,38 +1,39 @@
-# Character creation options and prompts.
-#
-# Ported from the previous (AutoGen) version's data/character_creation.yaml.
-# The old `factions:` list (Vestige Assembly, Eternal Ember, Cognition
-# Collective, etc.) predated the current lore entirely and has been replaced
-# with the four factions of current canon. Ancestries extended to cover every
-# ancestry the name banks support. Not yet wired into code — an interactive
-# character-creation flow is future work; until then this documents the
-# option space the protagonist sheet (knowledge/protagonist.yaml) draws from.
+# Character creation options and prompts (not yet wired into an interactive flow).
 
 classes:
+  - key: barbarian
+    name: Barbarian
+    description: "Fierce warrior fueled by rage"
   - key: bard
     name: Bard
     description: "Charismatic performer, inspires allies"
+  - key: cleric
+    name: Cleric
+    description: "Divine magic, healing and warding"
   - key: druid
     name: Druid
     description: "Nature magic, shapeshifting"
-  - key: guardian
-    name: Guardian
-    description: "Defensive tank, protects allies"
+  - key: fighter
+    name: Fighter
+    description: "Martial combat specialist"
+  - key: monk
+    name: Monk
+    description: "Disciplined unarmed combatant"
+  - key: paladin
+    name: Paladin
+    description: "Oath-bound armored defender"
   - key: ranger
     name: Ranger
     description: "Ranged combat, tracking"
   - key: rogue
     name: Rogue
     description: "Stealth, precision strikes"
-  - key: seraph
-    name: Seraph
-    description: "Divine magic, healing"
   - key: sorcerer
     name: Sorcerer
-    description: "Raw magical power"
-  - key: warrior
-    name: Warrior
-    description: "Martial combat expert"
+    description: "Innate arcane magic"
+  - key: warlock
+    name: Warlock
+    description: "Pact-bound arcane magic"
   - key: wizard
     name: Wizard
     description: "Studied arcane magic"
@@ -86,35 +87,6 @@ ancestries:
   - key: simiah
     name: Simiah
     description: "Simian, nimble climbers"
-
-communities:
-  - key: highborne
-    name: Highborne
-    description: "Nobility, privilege"
-  - key: loreborne
-    name: Loreborne
-    description: "Scholarship, archives"
-  - key: orderborne
-    name: Orderborne
-    description: "Military, structure"
-  - key: ridgeborne
-    name: Ridgeborne
-    description: "Mountain dwellers"
-  - key: seaborne
-    name: Seaborne
-    description: "Coastal, traders"
-  - key: slyborne
-    name: Slyborne
-    description: "Underworld, survival"
-  - key: underborne
-    name: Underborne
-    description: "Tunnels, secrets"
-  - key: wanderborne
-    name: Wanderborne
-    description: "Nomads, travelers"
-  - key: wildborne
-    name: Wildborne
-    description: "Untamed lands"
 
 personality_prompts:
   - field: personality_strength

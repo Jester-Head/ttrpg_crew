@@ -1,25 +1,6 @@
-# AI companion roster.
-#
-# Loaded by services/character_registry.py. Each entry's fields are spread into
-# the companion prompt variables, so any key here becomes available as {{ key }}
-# in companion_agent.yaml / companion_tasks.yaml.
-#
-# Fields consumed by companion_agent.yaml (keep these on every entry):
-#   name, ancestry, class_name, persona, traits (list), quirks, motivations,
-#   speech_patterns (list)
-# `name` backs {{ character_name }}. Set `enabled: false` to bench a companion.
-#
-# Schema ported from the previous (AutoGen) version's character configs:
-#   community    - Daggerheart community
-#   stats        - level / tier
-#   attributes   - Daggerheart trait array (agility/strength/finesse/instinct/
-#                  presence/knowledge); named `attributes` because `traits` here
-#                  already means personality adjectives
-#   resources    - hp / evasion / armor_slots / hope (static sheet values; live
-#                  tracking is future work for the combat/condition systems)
-#   personality  - strength / flaw / desire / fear (drives banter and stance
-#                  development; old version keyed disagreements off these)
-#   hook         - the character's personal stake in the campaign world
+# Placeholder AI companion roster loaded by services/character_registry.py.
+# Fields consumed by companion_agent.yaml: name, ancestry, class_name, persona,
+# traits, quirks, motivations, speech_patterns. Set `enabled: false` to bench.
 
 characters:
   braynstorm:
@@ -28,10 +9,6 @@ characters:
     ancestry: Clank
     class_name: Wizard
     pronouns: he/him
-    community: Loreborne
-    stats: {level: 2, tier: 1}
-    attributes: {agility: -1, strength: 0, finesse: 1, instinct: 0, presence: 0, knowledge: 3}
-    resources: {hp: 6, hp_max: 6, evasion: 9, armor_slots: 6, hope: 3}
     personality:
       strength: Misses nothing; always watching for the next moment worth keeping
       flaw: Can't bear being left out, and makes the whole party feel it
@@ -77,10 +54,6 @@ characters:
     ancestry: Katari
     class_name: Rogue
     pronouns: she/her
-    community: Slyborne
-    stats: {level: 2, tier: 1}
-    attributes: {agility: 2, strength: -1, finesse: 2, instinct: 1, presence: 1, knowledge: -1}
-    resources: {hp: 5, hp_max: 5, evasion: 12, armor_slots: 4, hope: 3}
     personality:
       strength: Resourceful
       flaw: Works two clients at once and assumes everyone else does too
@@ -121,12 +94,8 @@ characters:
     enabled: true
     name: Nizin Ashblossom
     ancestry: Halfling
-    class_name: Seraph
+    class_name: Cleric
     pronouns: she/her
-    community: Wanderborne
-    stats: {level: 2, tier: 1}
-    attributes: {agility: 0, strength: 0, finesse: 0, instinct: 2, presence: 2, knowledge: -1}
-    resources: {hp: 6, hp_max: 6, evasion: 10, armor_slots: 5, hope: 4}
     personality:
       strength: Compassionate
       flaw: Decides who deserves help and won't be argued out of it
@@ -170,10 +139,6 @@ characters:
     ancestry: Dwarf
     class_name: Wizard
     pronouns: he/him
-    community: Ridgeborne
-    stats: {level: 2, tier: 1}
-    attributes: {agility: -1, strength: 0, finesse: 1, instinct: 0, presence: 0, knowledge: 3}
-    resources: {hp: 6, hp_max: 6, evasion: 9, armor_slots: 6, hope: 3}
     personality:
       strength: Brilliant
       flaw: Saves himself first and reasons out a justification later
@@ -212,12 +177,8 @@ characters:
     enabled: false
     name: Roland
     ancestry: Human
-    class_name: Guardian
+    class_name: Fighter
     pronouns: he/him
-    community: Orderborne
-    stats: {level: 2, tier: 1}
-    attributes: {agility: -1, strength: 2, finesse: 0, instinct: 1, presence: 1, knowledge: 0}
-    resources: {hp: 8, hp_max: 8, evasion: 9, armor_slots: 8, hope: 3}
     personality:
       strength: Protective
       flaw: Blindly follows the chain of comman.
@@ -257,10 +218,6 @@ characters:
     ancestry: Elf
     class_name: Bard
     pronouns: he/him
-    community: Highborne
-    stats: {level: 2, tier: 1}
-    attributes: {agility: 1, strength: -1, finesse: 1, instinct: 0, presence: 3, knowledge: 0}
-    resources: {hp: 5, hp_max: 5, evasion: 11, armor_slots: 4, hope: 3}
     personality:
       strength: Charming
       flaw: Performs his reform and expects to be thanked for it
@@ -302,10 +259,6 @@ characters:
     ancestry: Clank
     class_name: Sorcerer
     pronouns: they/them
-    community: Underborne
-    stats: {level: 2, tier: 1}
-    attributes: {agility: 0, strength: -1, finesse: 0, instinct: 2, presence: 2, knowledge: 1}
-    resources: {hp: 4, hp_max: 4, evasion: 10, armor_slots: 3, hope: 4}
     personality:
       strength: Can lift a memory off an enemy as cleanly as a friend; a face, a password, the reason they raised the alarm
       flaw: Lifts small memories off the people nearby, the kind you blame yourself for losing
