@@ -26,17 +26,13 @@ from typing import Any
 
 from ttrpg_crew.config_loader import config_section, load_yaml_config
 
-def _find_project_root() -> Path:
-    """Locate the data root: the folder that holds ``knowledge/``.
+_CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
+# Optional override for tests (monkeypatch.setattr(knowledge, "_KNOWLEDGE_DIR", ...)).
+_KNOWLEDGE_DIR: Path | None = None
 
-    The Python package lives under ``src/ttrpg_crew/``, but the campaign + SRD
-    corpora and the persistent vector store sit at the project root beside it.
-    Assuming a fixed parent depth breaks the moment the package is imported from
-    somewhere else (a non-editable install puts it under ``site-packages``), so
-    instead we walk up from this file until we find the folder that actually
-    contains ``knowledge/``. ``TTRPG_CREW_ROOT`` overrides this for unusual
-    layouts (e.g. data kept apart from the code).
-    """
+
+def data_root() -> Path:
+    """Resolve the folder that holds ``knowledge/`` (reads TTRPG_CREW_ROOT live)."""
     override = os.getenv("TTRPG_CREW_ROOT")
     if override:
         return Path(override).expanduser().resolve()
@@ -44,41 +40,37 @@ def _find_project_root() -> Path:
     for parent in here.parents:
         if (parent / "knowledge").is_dir():
             return parent
-    # Last resort: the historical src-layout depth (services -> ttrpg_crew -> src -> root).
     return here.parents[3]
 
 
-_PROJECT_ROOT = _find_project_root()
-_KNOWLEDGE_DIR = _PROJECT_ROOT / "knowledge"
-_CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
-_STORE_DIR = _PROJECT_ROOT / ".knowledge_store"
+def _knowledge_dir() -> Path:
+    return _KNOWLEDGE_DIR if _KNOWLEDGE_DIR is not None else data_root() / "knowledge"
 
 
-def data_root() -> Path:
-    """The resolved data root (the folder that holds ``knowledge/``)."""
-    return _PROJECT_ROOT
+def _store_dir() -> Path:
+    return data_root() / ".knowledge_store"
+
+
+def _name_bank_dir() -> Path:
+    return _knowledge_dir() / "name_banks"
 
 
 def require_data_root() -> None:
-    """Fail early, with guidance, if the knowledge corpus is not where we expect.
-
-    A missing corpus is fatal: the game has no premise, lore, or rules without
-    it. That is different from a transient embedding-server outage (which the
-    caller may catch and continue past with retrieval disabled), so this raises
-    a clear, actionable error instead of letting the game start up empty.
-    """
+    """Raise a clear error if the knowledge or config directories are missing."""
+    root = data_root()
+    knowledge_dir = _knowledge_dir()
     missing = [
         name
         for name, path in (
-            ("knowledge/", _KNOWLEDGE_DIR),
-            ("knowledge/campaign/", _KNOWLEDGE_DIR / "campaign"),
+            ("knowledge/", knowledge_dir),
+            ("knowledge/campaign/", knowledge_dir / "campaign"),
             ("config/", _CONFIG_DIR),
         )
         if not path.is_dir()
     ]
     if missing:
         raise RuntimeError(
-            f"TTRPG data not found under {_PROJECT_ROOT} (missing: {', '.join(missing)}). "
+            f"TTRPG data not found under {root} (missing: {', '.join(missing)}). "
             "The campaign, lore, and SRD files live at the project root. Either run "
             "from a cloned source checkout after `pip install -e .`, or set "
             "TTRPG_CREW_ROOT to the folder that contains `knowledge/`."
@@ -112,7 +104,7 @@ def load_premise() -> str:
 
 def load_latest_session_recap() -> str:
     """Return the most recent session summary, or '' if there are none."""
-    session_dir = _KNOWLEDGE_DIR / "sessions"
+    session_dir = _knowledge_dir() / "sessions"
     if not session_dir.is_dir():
         return ""
     files = sorted(session_dir.glob("*.md"))
@@ -121,11 +113,6 @@ def load_latest_session_recap() -> str:
     return files[-1].read_text(encoding="utf-8").strip()
 
 
-_NAME_BANK_DIR = _KNOWLEDGE_DIR / "name_banks"
-
-# Gender groups in display order. Keys match the YAML bank files; the label is
-# the pronoun hint shown to the GM so it names an NPC to match their pronouns.
-# 'unsorted' carries no pronoun (not yet gender-classified) — usable for anyone.
 _GENDER_LABELS = {
     "male": "he/him",
     "female": "she/her",
@@ -135,17 +122,12 @@ _GENDER_LABELS = {
 
 
 def load_name_banks() -> dict[str, dict[str, list[str]]]:
-    """Curated NPC names keyed by ancestry, then by gender group.
-
-    e.g. {'human': {'male': [...], 'female': [...], 'neutral': [...]},
-          'clank': {'unsorted': [...]}}. Gender groups let the GM name an NPC to
-    match their pronouns; 'unsorted' is the not-yet-classified bucket. Called
-    every beat (name-pool sampling); each bank file is mtime-cached.
-    """
+    """Curated NPC names keyed by ancestry, then by gender group."""
     banks: dict[str, dict[str, list[str]]] = {}
-    if not _NAME_BANK_DIR.is_dir():
+    bank_dir = _name_bank_dir()
+    if not bank_dir.is_dir():
         return banks
-    for path in sorted(_NAME_BANK_DIR.glob("*_names.yaml")):
+    for path in sorted(bank_dir.glob("*_names.yaml")):
         data = load_yaml_config(path)
         # Keep only known gender groups, in canonical order, with list values.
         groups = {
@@ -251,7 +233,7 @@ def load_campaign_frame() -> dict[str, Any]:
     """Load the campaign frame (knowledge/campaign/frame.yaml), or {} if absent."""
     import yaml
 
-    path = _KNOWLEDGE_DIR / "campaign" / "frame.yaml"
+    path = _knowledge_dir() / "campaign" / "frame.yaml"
     if not path.is_file():
         return {}
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -262,7 +244,7 @@ def load_campaign_cast() -> list[dict[str, Any]]:
     """Load the recurring NPC cast (knowledge/campaign/cast.yaml)."""
     import yaml
 
-    path = _KNOWLEDGE_DIR / "campaign" / "cast.yaml"
+    path = _knowledge_dir() / "campaign" / "cast.yaml"
     if not path.is_file():
         return []
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -355,9 +337,10 @@ def _client():
     import chromadb
     from chromadb.config import Settings
 
-    _STORE_DIR.mkdir(parents=True, exist_ok=True)
+    store_dir = _store_dir()
+    store_dir.mkdir(parents=True, exist_ok=True)
     return chromadb.PersistentClient(
-        path=str(_STORE_DIR),
+        path=str(store_dir),
         settings=Settings(anonymized_telemetry=False),
     )
 
@@ -406,28 +389,97 @@ def _split_sections(text: str) -> list[tuple[str, str]]:
     return sections
 
 
-def _split_long(body: str) -> list[str]:
-    """Greedy paragraph packing for sections longer than the chunk budget."""
-    paragraphs = [p.strip() for p in body.split("\n\n") if p.strip()]
+def _overlap_tail(text: str, overlap: int) -> str:
+    if overlap <= 0 or not text:
+        return ""
+    if len(text) <= overlap:
+        return text
+    tail = text[-overlap:]
+    if not text[-overlap - 1].isspace():
+        space = tail.find(" ")
+        if 0 <= space < len(tail) - 1:
+            tail = tail[space + 1 :]
+    return tail.lstrip()
+
+
+def _split_oversized_line(line: str, limit: int, overlap: int) -> list[str]:
+    tokens: list[str] = []
+    for word in line.split():
+        if len(word) <= limit:
+            tokens.append(word)
+        else:
+            for i in range(0, len(word), limit):
+                tokens.append(word[i : i + limit])
+    return _pack_units(tokens, " ", limit, overlap)
+
+
+def _pack_units(units: list[str], sep: str, limit: int, overlap: int) -> list[str]:
+    eff_overlap = min(max(0, overlap), max(0, limit // 2))
     pieces: list[str] = []
     current = ""
-    for para in paragraphs:
-        if current and len(current) + len(para) + 2 > _CHUNK_CHARS:
-            pieces.append(current)
-            current = current[-_CHUNK_OVERLAP:] + "\n\n" + para
-        else:
-            current = f"{current}\n\n{para}" if current else para
+    for unit in units:
+        if not current:
+            current = unit
+            continue
+        if len(current) + len(sep) + len(unit) <= limit:
+            current = f"{current}{sep}{unit}"
+            continue
+        pieces.append(current)
+        max_tail = min(eff_overlap, limit - len(sep) - len(unit))
+        tail = _overlap_tail(current, max_tail) if max_tail > 0 else ""
+        current = f"{tail}{sep}{unit}" if tail else unit
     if current:
         pieces.append(current)
+    return pieces
+
+
+def _split_long(body: str) -> list[str]:
+    """Pack paragraphs into chunks bounded by _CHUNK_CHARS.
+
+    Paragraphs larger than the budget (e.g. tables or glossaries without blank
+    lines) fall back to line and word splitting so chunks stay within the
+    embedding model's context window.
+    """
+    limit = max(1, _CHUNK_CHARS)
+    overlap = max(0, _CHUNK_OVERLAP)
+    paragraphs = [p.strip() for p in body.split("\n\n") if p.strip()]
+    if not paragraphs:
+        return [body] if len(body) <= limit else _split_oversized_line(body, limit, overlap)
+
+    pieces: list[str] = []
+    para_run: list[str] = []
+
+    def _flush_paras() -> None:
+        if para_run:
+            pieces.extend(_pack_units(para_run, "\n\n", limit, overlap))
+            para_run.clear()
+
+    for para in paragraphs:
+        if len(para) <= limit:
+            para_run.append(para)
+            continue
+        _flush_paras()
+        line_run: list[str] = []
+        for raw_line in para.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if len(line) <= limit:
+                line_run.append(line)
+            else:
+                if line_run:
+                    pieces.extend(_pack_units(line_run, "\n", limit, overlap))
+                    line_run.clear()
+                pieces.extend(_split_oversized_line(line, limit, overlap))
+        if line_run:
+            pieces.extend(_pack_units(line_run, "\n", limit, overlap))
+
+    _flush_paras()
     return pieces or [body]
 
 
 def _iter_doc_chunks(rel: str, text: str):
-    """Yield (id, doc_text) heading-aware chunks for one source file.
-
-    Each chunk is self-labeling: "[rel ▸ heading trail]" so retrieved context
-    carries its own provenance and section.
-    """
+    """Yield (id, doc_text) heading-aware chunks for one source file."""
     for trail, body in _split_sections(text):
         label = f"{rel} > {trail}" if trail else rel
         for piece in _split_long(body):
@@ -436,18 +488,24 @@ def _iter_doc_chunks(rel: str, text: str):
 
 
 def _iter_source_files():
+    knowledge_dir = _knowledge_dir()
     for pattern in _RAG_GLOBS:
-        yield from sorted(_KNOWLEDGE_DIR.glob(pattern))
+        yield from sorted(knowledge_dir.glob(pattern))
 
 
 def _corpus_chunks() -> tuple[list[str], list[str]]:
-    """(ids, docs) for every chunk of the current source files. No embedding."""
+    """(ids, docs) for every unique chunk of the current source files."""
+    knowledge_dir = _knowledge_dir()
     ids: list[str] = []
     docs: list[str] = []
+    seen: set[str] = set()
     for path in _iter_source_files():
-        rel = path.relative_to(_KNOWLEDGE_DIR).as_posix()
+        rel = path.relative_to(knowledge_dir).as_posix()
         text = path.read_text(encoding="utf-8")
         for chunk_id, doc in _iter_doc_chunks(rel, text):
+            if chunk_id in seen:
+                continue
+            seen.add(chunk_id)
             ids.append(chunk_id)
             docs.append(doc)
     return ids, docs
@@ -522,10 +580,11 @@ def search_knowledge(query: str, k: int | None = None) -> str:
         except (TypeError, ValueError):
             k = 5
     collection = _collection()
-    if collection.count() == 0:
+    count = collection.count()
+    if count == 0 or k <= 0:
         return "No world knowledge has been indexed."
 
-    result = collection.query(query_texts=[query], n_results=k)
+    result = collection.query(query_texts=[query], n_results=min(k, count))
     docs = (result.get("documents") or [[]])[0]
     if not docs:
         return "No relevant world knowledge found."

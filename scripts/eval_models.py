@@ -33,7 +33,14 @@ _BEAT_RE = re.compile(r"^\[timing\] moderator=\S+\s+beat=([\d.]+)s")
 
 
 def _run(cmd: list[str], timeout: int = 600) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
 
 
 def swap_model(cfg: dict, model: str) -> None:
@@ -54,7 +61,12 @@ def run_scenario() -> tuple[Path, Path]:
     started = time.time()
     script = Path(__file__).resolve().parent / "ab_beats.py"
     proc = subprocess.run(
-        [sys.executable, str(script)], capture_output=True, text=True, timeout=3600
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=3600,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"scenario failed: {proc.stderr.strip()[-500:]}")
@@ -79,7 +91,7 @@ def parse_debug(debug_log: Path) -> dict:
             beats.append(float(m.group(1)))
         elif m := _FIXED_RE.search(line):
             fixed += int(m.group(1))
-        elif (m := _AUDIT_RE.match(line)) and "editor" not in line:
+        elif (m := _AUDIT_RE.match(line)) and m.group(2) != "editor":
             rule = m.group(2)
             violations[rule] = violations.get(rule, 0) + 1
     # Every violation is handed to the editor (auto_retry), so the fix rate
@@ -168,6 +180,7 @@ def main() -> None:
             "",
             r["transcript"].read_text(encoding="utf-8").strip(),
         ]
+    report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"[eval] report -> {report}", flush=True)
 

@@ -12,6 +12,7 @@ from ttrpg_crew.game.validator import (
     audit,
     duplicate_companion_line,
     extract_closing_prompt,
+    extract_scene_tags,
     normalize_rewrite,
     strip_companion_prompt,
     strip_speaker_label,
@@ -229,16 +230,17 @@ class PromptBackedBeatRunner:
                 tasks.append(companion_task)
                 agents.append(companion_agent)
 
-            crew = Crew(
-                agents=agents,
-                tasks=tasks,
-                process=Process.sequential,
-                verbose=False,
-            )
+            if tasks:
+                crew = Crew(
+                    agents=agents,
+                    tasks=tasks,
+                    process=Process.sequential,
+                    verbose=False,
+                )
 
-            clock["last"] = time.perf_counter()
-            crew.kickoff()
-            self._log_crew_tokens(crew, timings, len(tasks))
+                clock["last"] = time.perf_counter()
+                crew.kickoff()
+                self._log_crew_tokens(crew, timings, len(tasks))
 
         if timings:
             parts = "  ".join(f"{label}={secs:.1f}s" for label, secs in timings)
@@ -258,49 +260,54 @@ class PromptBackedBeatRunner:
         prior_companion_lines: list[str] = []
         for label, text in outputs:
             self._diag(f"[output] {label}: {text}")
-            if label != "GM":
-                # A trailing "What do you do?" is never the companion's to say
-                # (transcript-format echo); strip it before auditing.
+            is_gm = label == "GM"
+            character_name = (
+                ""
+                if is_gm
+                else str(
+                    self.companion_prompt_vars.get(label, {}).get("character_name", label)
+                )
+            )
+            if not is_gm:
                 text = strip_companion_prompt(text)
-            violations = audit(
+            violations = self._audit_output(
                 label,
                 text,
                 protagonist_name=protagonist_name,
                 companions=companion_names,
-                character_name=""
-                if label == "GM"
-                else str(
-                    self.companion_prompt_vars.get(label, {}).get("character_name", label)
-                ),
+                character_name=character_name,
+                prior_companion_lines=prior_companion_lines,
             )
-            if label != "GM":
-                dup = duplicate_companion_line(text, prior_companion_lines)
-                if dup:
-                    violations.append(dup)
             for v in violations:
                 self._diag(f"[audit] {label}: {v.rule} — {v.detail}")
 
             if violations and self.auto_retry:
                 edited = self._edit_output(label, text, violations, protagonist_name)
-                remaining = audit(
-                    label, edited, protagonist_name=protagonist_name,
-                    companions=companion_names,
-                )
-                if len(remaining) < len(violations):
-                    text = edited
-                    fixed = len(violations) - len(remaining)
-                    self._diag(f"[audit] {label}: editor fixed {fixed}/{len(violations)} issue(s)")
+                if not is_gm:
+                    edited = strip_companion_prompt(edited)
+                if edited.strip():
+                    remaining = self._audit_output(
+                        label,
+                        edited,
+                        protagonist_name=protagonist_name,
+                        companions=companion_names,
+                        character_name=character_name,
+                        prior_companion_lines=prior_companion_lines,
+                    )
+                    if len(remaining) < len(violations):
+                        text = edited
+                        fixed = len(violations) - len(remaining)
+                        self._diag(
+                            f"[audit] {label}: editor fixed {fixed}/{len(violations)} issue(s)"
+                        )
+                    else:
+                        self._diag(f"[audit] {label}: editor no better, kept original")
                 else:
-                    self._diag(f"[audit] {label}: editor no better, kept original")
+                    self._diag(f"[audit] {label}: editor returned empty text, kept original")
 
-            if label != "GM":
+            if not is_gm:
                 prior_companion_lines.append(text)
 
-            # The segment is final (audited + edited) the moment it leaves this
-            # loop iteration — deliver it to the streaming consumer immediately.
-            # Contract note: typing indicators will eventually need a
-            # "speaker started" signal too; expect this single-event hook to
-            # grow a sibling rather than treating its shape as settled.
             segment = self._build_segment(label, text, beat)
             if segment and on_segment is not None:
                 try:
@@ -311,15 +318,38 @@ class PromptBackedBeatRunner:
         session_log.beat(player_input.strip() or "Opening", str(beat))
         return beat
 
-    def _build_segment(self, label: str, text: str, beat: Beat) -> BeatSegment | None:
-        """Finalize one output into a BeatSegment appended to the beat.
+    def _audit_output(
+        self,
+        label: str,
+        text: str,
+        *,
+        protagonist_name: str,
+        companions: tuple[str, ...],
+        character_name: str,
+        prior_companion_lines: list[str],
+    ) -> list:
+        violations = audit(
+            label,
+            text,
+            protagonist_name=protagonist_name,
+            companions=companions,
+            character_name=character_name,
+        )
+        if label != "GM":
+            dup = duplicate_companion_line(text, prior_companion_lines)
+            if dup:
+                violations.append(dup)
+        return violations
 
-        GM text gets its leaked transcript label stripped and its closing
-        hand-back prompt lifted into beat.closing_prompt (rendered last, after
-        every companion has spoken).
-        """
+    def _build_segment(self, label: str, text: str, beat: Beat) -> BeatSegment | None:
+        """Finalize one output into a BeatSegment appended to the beat."""
         if label == "GM":
             text = strip_speaker_label(text, "GM")
+            text, location_tag, combat_tag = extract_scene_tags(text)
+            if location_tag:
+                beat.location_tag = location_tag
+            if combat_tag:
+                beat.combat_tag = combat_tag
             text, prompt = extract_closing_prompt(text)
             if prompt:
                 beat.closing_prompt = prompt
@@ -330,6 +360,7 @@ class PromptBackedBeatRunner:
             name = str(
                 self.companion_prompt_vars.get(label, {}).get("character_name", label)
             )
+            text = strip_speaker_label(text, name)
             segment = BeatSegment(label, name, text)
         beat.segments.append(segment)
         return segment

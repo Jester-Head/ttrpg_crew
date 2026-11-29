@@ -12,6 +12,7 @@ reason; strong alignment yields support. No LLM call, no randomness.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 
 # Approach implied by the player's action. Same keyword style as
@@ -37,11 +38,19 @@ class Stance:
     strength: int  # abs(disposition): 1 = soft, 2 = hard
 
 
+_APPROACH_RES: dict[str, re.Pattern[str]] = {
+    approach: re.compile(
+        r"\b(?:" + "|".join(re.escape(kw) for kw in keywords) + r")(?:s|es|d|ed|ing)?\b",
+        re.IGNORECASE,
+    )
+    for approach, keywords in _APPROACH_KEYWORDS.items()
+}
+
+
 def detect_approach(text: str) -> str | None:
     """The first approach the text implies, or None."""
-    lower = text.lower()
-    for approach, keywords in _APPROACH_KEYWORDS.items():
-        if any(kw in lower for kw in keywords):
+    for approach, pattern in _APPROACH_RES.items():
+        if pattern.search(text):
             return approach
     return None
 

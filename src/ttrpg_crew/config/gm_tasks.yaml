@@ -93,6 +93,7 @@ _defaults:
     Tags (only when genuinely required):
     - Location change: [LOCATION: Name]
     - Combat start: [COMBAT: adversary_key]
+    - Combat end: [COMBAT_END]
 
     World facts:
     - For a specific lore or rules detail you are not sure of (a faction's aims,
@@ -213,6 +214,7 @@ combat:
     - Name visible threats and terrain; keep focus on the human player's turn.
     - When a roll is needed, state stakes and DC before the player rolls.
     - On a new fight, use [COMBAT: adversary_key] once when combat truly begins.
+    - When the fight ends (enemies defeated, fled, or parleyed), emit [COMBAT_END].
     - Fail forward on bad rolls — add danger or cost, not dead stops.
 
   expected_output: >
@@ -275,7 +277,7 @@ model_tiers:
         {% if scene_memory %}Tracked so far (don't contradict): {{ scene_memory }}{% endif %}
         {% if recent_story %}Story so far (stay consistent; don't re-set the
         scene): {{ recent_story }}{% endif %}
-        Tight pacing. Stakes + DC before rolls. [COMBAT: key] only when fight starts.
+        Tight pacing. Stakes + DC before rolls. [COMBAT: key] when fight starts; [COMBAT_END] when it ends.
 
     opening_scene:
       description: >
@@ -322,7 +324,7 @@ model_tiers:
         Combat. Player: {{ player_input }}. Scene: {{ scene_context }}.
         {% if scene_memory %}Known: {{ scene_memory }}{% endif %}
         {% if recent_story %}So far: {{ recent_story }}{% endif %}
-        Fast pacing. Stakes before rolls. [COMBAT: enemy] only when fight starts.
+        Fast pacing. Stakes before rolls. [COMBAT: enemy] when fight starts; [COMBAT_END] when it ends.
 
     opening_scene:
       description: >

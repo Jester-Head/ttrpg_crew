@@ -89,6 +89,7 @@ def build_all_character_prompt_vars(
     game_state: Any,
 ) -> dict[str, dict[str, Any]]:
     result = {}
+    protagonist_name = str(common_vars.get("protagonist_name") or "").strip()
 
     for character_id, profile in character_profiles.items():
         character_state = game_state.characters.get(character_id)
@@ -99,5 +100,16 @@ def build_all_character_prompt_vars(
             common_vars=common_vars,
             character_state=character_state,
         )
+
+    # Set each companion's party roster to exclude themselves so both agent
+    # backstories and tasks see the same self-excluded list.
+    for character_id, prompt_vars in result.items():
+        others = [
+            str(other_vars["character_name"])
+            for other_id, other_vars in result.items()
+            if other_id != character_id
+        ]
+        roster = ([protagonist_name] if protagonist_name else []) + others
+        prompt_vars["party_members"] = ", ".join(roster)
 
     return result

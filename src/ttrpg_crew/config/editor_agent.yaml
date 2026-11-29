@@ -11,7 +11,7 @@ base:
   goal: >
     Make the smallest edits that resolve the flagged problems. Preserve the
     speaker's voice, the actions, the choices, the outcome, and any
-    [LOCATION:] / [COMBAT:] tags. Never add plot or change what happened.
+    [LOCATION:] / [COMBAT:] / [COMBAT_END] tags. Never add plot or change what happened.
 
   backstory: >
     You are invisible to the players. You receive one GM beat or one companion

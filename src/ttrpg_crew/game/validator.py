@@ -98,12 +98,9 @@ _PROMPT_RE = re.compile(CLOSING_PROMPT_WORDS + r"\s*\??", re.I)
 # (A)/(B) or "A)" / "1." choice menus.
 _OPTION_RE = re.compile(r"\(\s*[A-Da-d]\s*\)|(?:^|\n)\s*[A-D1-4][.)]\s+\S", re.M)
 
-# Companion mechanics talk (specific tokens to avoid flagging "I hope/I fear").
+# Companion mechanics talk (D&D terms; plain-English words only in game phrasing).
 _MECH_RE = re.compile(
-    r"\b\d+d\d+\b|\bDC\s*\d+|\broll(?:s|ed|ing)?\b|\b(?:hope|fear)\s+die\b|"
-    r"\bspend(?:s|ing)?\s+(?:a\s+)?(?:hope|fear|stress)\b|"
-    r"\bmark(?:s|ing)?\s+(?:a\s+)?stress\b|"
-    # D&D terms; plain-English ones (advantage, inspiration) only in game phrasing.
+    r"\b\d+d\d+\b|\bDC\s*\d+|\broll(?:s|ed|ing)?\b|"
     r"\bd(?:4|6|8|10|12|20|100)\b|\bAC\s*\d+\b|\bhit\s+(?:points?|dice)\b|(?-i:\bHP\b)|"
     r"\bsaving\s+throws?\b|\bspell\s+slots?\b|\bproficiency\s+bonus\b|"
     r"\bability\s+checks?\b|\bheroic\s+inspiration\b|"
@@ -137,22 +134,62 @@ _COMPANION_BODY_NOUNS = (
 )
 
 
+def _name_aliases(name: str) -> tuple[str, ...]:
+    """Full name and first token (3+ chars), ordered longest first."""
+    cleaned = " ".join((name or "").split())
+    if not cleaned:
+        return ()
+    parts = cleaned.split()
+    aliases = [cleaned]
+    if len(parts) > 1 and len(parts[0]) >= 3 and parts[0].casefold() != cleaned.casefold():
+        aliases.append(parts[0])
+    return tuple(aliases)
+
+
 @lru_cache(maxsize=None)
 def _companion_voice_res(name: str) -> tuple[re.Pattern, ...]:
-    """Compiled GM-voices-this-companion patterns; names are static per session."""
-    n = re.escape(name)
+    """Compiled GM-voices-this-companion patterns across full and first-name aliases."""
+    aliases = _name_aliases(name)
+    if not aliases:
+        return ()
+    n = "(?:" + "|".join(re.escape(alias) for alias in aliases) + ")"
     return (
         re.compile(rf"\b{n}\b[,\s]+(?:\w+\s+){{0,3}}{_COMPANION_VOICE_VERBS}\b", re.I),
         re.compile(rf"\b{n}['’]s\s+(?:\w+\s+){{0,2}}{_COMPANION_BODY_NOUNS}\b", re.I),
-        re.compile(rf"\b{n}\b[^.!?\n]{{0,40}}[\"“]"),
-        re.compile(rf"^\s*{n}\s*:", re.M),  # transcript-format leak ("Name: ...")
+        re.compile(rf"\b{n}\b[^.!?\n]{{0,40}}[\"“]", re.I),
+        re.compile(rf"^\s*{n}\s*:", re.M | re.I),
     )
 
 
 @lru_cache(maxsize=None)
-def _player_narrate_re(protagonist_name: str) -> re.Pattern:
-    """Compiled companion-narrates-the-player pattern; name is static per session."""
-    return re.compile(re.escape(protagonist_name) + r"\s+" + _AGENCY_VERBS, re.I)
+def _self_narrate_res(character_name: str) -> tuple[re.Pattern, ...]:
+    """Patterns catching a companion narrating themselves in third person."""
+    cleaned = " ".join((character_name or "").split())
+    if not cleaned:
+        return ()
+    parts = cleaned.split()
+    patterns = [
+        re.compile(rf"\b{re.escape(cleaned)}\b(?:['’]s\s+\w|\s+\w)", re.I),
+    ]
+    if len(parts) > 1 and len(parts[0]) >= 3:
+        # Exclude the rest of the full name so self-introductions ("I'm First Last.") pass.
+        patterns.append(
+            re.compile(
+                rf"\b{re.escape(parts[0])}\b(?:['’]s\s+\w|\s+(?!{re.escape(parts[1])}\b)\w)",
+                re.I,
+            )
+        )
+    return tuple(patterns)
+
+
+@lru_cache(maxsize=None)
+def _player_narrate_re(protagonist_name: str) -> re.Pattern | None:
+    """Compiled companion-narrates-the-player pattern across full and first-name aliases."""
+    aliases = _name_aliases(protagonist_name)
+    if not aliases:
+        return None
+    n = "(?:" + "|".join(re.escape(alias) for alias in aliases) + ")"
+    return re.compile(rf"\b{n}\b\s+{_AGENCY_VERBS}\b", re.I)
 
 
 def audit_gm(
@@ -210,7 +247,8 @@ def audit_gm(
             )
         )
 
-    if "?" not in text[-120:]:
+    visible_text, _, _ = extract_scene_tags(text)
+    if "?" not in visible_text[-120:]:
         violations.append(
             Violation(
                 "missing_prompt",
@@ -220,6 +258,45 @@ def audit_gm(
         )
 
     return violations
+
+
+_SCENE_TAG_RE = re.compile(
+    r"\[(?:"
+    r"LOCATION:\s*(?P<location>[^\]]+)"
+    r"|(?P<combat_end>COMBAT_END|END_COMBAT|COMBAT:\s*end)"
+    r"|(?P<combat_start>COMBAT(?::[^\]]*)?)"
+    r")\]",
+    re.I,
+)
+
+
+def extract_scene_tags(text: str) -> tuple[str, str | None, str | None]:
+    """Parse and strip [LOCATION:], [COMBAT:], and [COMBAT_END] tags from GM text.
+
+    Returns (cleaned_text, location, combat_event) where combat_event is
+    "start", "end", or None. If multiple tags appear, the last one wins.
+    """
+    location: str | None = None
+    combat_event: str | None = None
+
+    for match in _SCENE_TAG_RE.finditer(text):
+        if match.group("location"):
+            loc = match.group("location").strip()
+            if loc:
+                location = loc
+        elif match.group("combat_end"):
+            combat_event = "end"
+        elif match.group("combat_start"):
+            combat_event = "start"
+
+    if location is None and combat_event is None:
+        return text, None, None
+
+    cleaned = _SCENE_TAG_RE.sub("", text)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r" ?\n ?", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned, location, combat_event
 
 
 # The hand-back prompt at the very END of an output, in optional quote/markdown
@@ -257,15 +334,26 @@ def strip_companion_prompt(text: str) -> str:
 
 
 def strip_speaker_label(text: str, *labels: str) -> str:
-    """Remove a leaked leading speaker label ("GM:", "<companion name>:", ...).
-
-    The story-so-far is injected as "Name: ..." transcript lines and models
-    sometimes imitate the format in their own output.
-    """
+    """Remove leaked leading speaker labels ("GM:", "<companion name>:", ...)."""
+    expanded: list[str] = []
+    seen: set[str] = set()
     for label in labels:
-        label = (label or "").strip()
-        if label:
-            text = re.sub(rf"^\s*{re.escape(label)}\s*:\s*", "", text)
+        for alias in _name_aliases(label):
+            key = alias.casefold()
+            if key not in seen:
+                seen.add(key)
+                expanded.append(alias)
+    if not expanded:
+        return text
+    # Strip repeatedly to peel chained labels like "GM: Name: ...".
+    changed = True
+    while changed:
+        changed = False
+        for alias in expanded:
+            updated = re.sub(rf"^\s*{re.escape(alias)}\s*:\s*", "", text, flags=re.I)
+            if updated != text:
+                text = updated
+                changed = True
     return text
 
 
@@ -306,14 +394,8 @@ def audit_companion(
 ) -> list[Violation]:
     violations: list[Violation] = []
 
-    # Narrator leakage: the companion writes like the GM. Two reliable tells —
-    # referring to THEMSELVES in third person (their own name used as a sentence
-    # subject, "<name> waits at your shoulder"), and handing the turn
-    # back mid-text. Self-naming inside dialogue ("I'm <name>.") is fine
-    # because the name isn't followed by a verb there.
     if character_name:
-        n = re.escape(character_name.strip())
-        if n and re.search(rf"\b{n}\b\s+\w", text):
+        if any(p.search(text) for p in _self_narrate_res(character_name)):
             violations.append(
                 Violation(
                     "companion_narrator",
@@ -343,8 +425,8 @@ def audit_companion(
             )
         )
 
-    # Companion narrating the human player in third person (dialogue is fine).
-    m = _player_narrate_re(protagonist_name).search(text)
+    player_re = _player_narrate_re(protagonist_name)
+    m = player_re.search(text) if player_re else None
     if m:
         violations.append(
             Violation(
@@ -391,10 +473,8 @@ def _cliche_names() -> set[str]:
     return {t.lower() for t in _config_terms("cliche_names.txt")}
 
 
-# filename -> (terms list identity, compiled pattern). load_text_lines returns
-# the same cached list object until the file changes, so identity comparison is
-# enough to know when to recompile.
-_word_re_cache: dict[str, tuple[int, re.Pattern]] = {}
+# Hold a reference to the cached list so its identity cannot be reused after a reload.
+_word_re_cache: dict[str, tuple[list[str], re.Pattern]] = {}
 
 
 def _word_list_re(filename: str) -> re.Pattern | None:
@@ -402,10 +482,10 @@ def _word_list_re(filename: str) -> re.Pattern | None:
     if not terms:
         return None
     cached = _word_re_cache.get(filename)
-    if cached and cached[0] == id(terms):
+    if cached and cached[0] is terms:
         return cached[1]
     pattern = re.compile(r"\b(" + "|".join(re.escape(t) for t in terms) + r")\b", re.I)
-    _word_re_cache[filename] = (id(terms), pattern)
+    _word_re_cache[filename] = (terms, pattern)
     return pattern
 
 

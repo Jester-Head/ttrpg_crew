@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 from typing import Any
 
@@ -65,12 +66,29 @@ _SITUATION_KEYWORDS: dict[str, tuple[str, ...]] = {
 }
 
 
+@lru_cache(maxsize=None)
+def _keyword_pattern(keywords: tuple[str, ...]) -> re.Pattern[str] | None:
+    cleaned = tuple(kw.strip() for kw in keywords if kw and kw.strip())
+    if not cleaned:
+        return None
+    # Leading word boundary with regular English suffixes prevents mid-word hits
+    # like "owe" in "followed" or "lie" in "believe".
+    alternation = "|".join(re.escape(kw) for kw in cleaned)
+    return re.compile(rf"\b(?:{alternation})(?:s|es|d|ed|ing)?\b", re.IGNORECASE)
+
+
+_SITUATION_RES: dict[str, re.Pattern[str] | None] = {
+    situation: _keyword_pattern(keywords)
+    for situation, keywords in _SITUATION_KEYWORDS.items()
+}
+
+
 def _selection_meta(profile: dict[str, Any]) -> dict[str, Any]:
     sel = profile.get("selection") or {}
     return {
         "talkativeness": float(sel.get("talkativeness", 0.5)),
         "expertise": [str(e).lower() for e in (sel.get("expertise") or [])],
-        "triggers": [str(t).lower() for t in (sel.get("triggers") or [])],
+        "triggers": tuple(str(t).lower() for t in (sel.get("triggers") or [])),
     }
 
 
@@ -78,8 +96,8 @@ def detect_situations(text: str) -> set[str]:
     """Which situation tags (combat/social/...) the text implies. Shared with intent.py."""
     return {
         situation
-        for situation, keywords in _SITUATION_KEYWORDS.items()
-        if any(kw in text for kw in keywords)
+        for situation, pattern in _SITUATION_RES.items()
+        if pattern and pattern.search(text)
     }
 
 
@@ -108,7 +126,8 @@ def _score_companion(
     score = meta["talkativeness"] * weights["talkativeness"]
     if situations & set(meta["expertise"]):
         score += weights["expertise"]
-    if any(trigger in text for trigger in meta["triggers"]):
+    trigger_pattern = _keyword_pattern(tuple(meta["triggers"]))
+    if trigger_pattern and trigger_pattern.search(text):
         score += weights["trigger"]
     if recent_turns <= 0:
         score += weights["silence"]
@@ -200,13 +219,13 @@ def calculate_soft_speaker_weights(game_state, transcript: str, available_speake
     weights = {}
 
     for speaker_id in available_speakers:
-        character = game_state.characters[speaker_id]
+        character = game_state.characters.get(speaker_id)
+        recent_turns = getattr(character, "recent_turns", 0) if character else 0
+        total_turns = getattr(character, "total_turns", 0) if character else 0
 
-        spotlight_need = max(0.0, 1.0 - character.recent_turns * 0.25)
-        recent_dominance_penalty = min(1.0, character.recent_turns * 0.30)
+        spotlight_need = max(0.0, 1.0 - recent_turns * 0.25)
+        recent_dominance_penalty = min(1.0, recent_turns * 0.30)
 
-        # Neutral placeholder so spotlight_need and recency dominate; refine if
-        # the LLM-moderator path ever needs real scene-relevance scoring.
         scene_relevance = 0.50
 
         overall_score = (
@@ -220,11 +239,11 @@ def calculate_soft_speaker_weights(game_state, transcript: str, available_speake
             "spotlight_need": round(spotlight_need, 3),
             "scene_relevance": round(scene_relevance, 3),
             "recent_dominance_penalty": round(recent_dominance_penalty, 3),
-            "recent_turns": character.recent_turns,
-            "total_turns": character.total_turns,
+            "recent_turns": recent_turns,
+            "total_turns": total_turns,
             "reasons": [
-                f"Recent turns: {character.recent_turns}",
-                f"Total turns: {character.total_turns}",
+                f"Recent turns: {recent_turns}",
+                f"Total turns: {total_turns}",
             ],
         }
 

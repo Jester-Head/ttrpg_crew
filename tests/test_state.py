@@ -1,79 +1,48 @@
-"""Tests for the Hope/Fear economy on the game state objects."""
+"""Tests for game and character state objects."""
 
 from ttrpg_crew.game.state import CharacterState, GameState
 
 
 def _state() -> GameState:
-    return GameState(campaign_premise="", location="x", scene_type="narrative")
+    return GameState(campaign_premise="", location="Harbor", scene_type="narrative")
 
 
-# --- Hope (per-character, cap 6) ------------------------------------------ #
-
-def test_gain_hope_clamps_to_cap():
-    c = CharacterState(id="p", name="P")
-    c.gain_hope(10)
-    assert c.hope == c.hope_max == 6
-
-
-def test_spend_hope_succeeds_when_affordable():
-    c = CharacterState(id="p", name="P", hope=3)
-    assert c.spend_hope(2) is True
-    assert c.hope == 1
-
-
-def test_spend_hope_fails_and_does_not_change_when_short():
-    c = CharacterState(id="p", name="P", hope=1)
-    assert c.spend_hope(2) is False
-    assert c.hope == 1
-
-
-def test_negative_amounts_never_change_hope():
-    c = CharacterState(id="p", name="P", hope=2)
-    c.gain_hope(-5)
-    assert c.hope == 2  # negative gain is a no-op, not a drain
-    c.spend_hope(-5)
-    assert c.hope == 2  # negative spend is a no-op, not a backdoor gain
+def test_character_state_to_dict_copies_lists():
+    c = CharacterState(
+        id="ally_a",
+        name="Alice Mercer",
+        recent_turns=1,
+        total_turns=3,
+        conditions=["poisoned"],
+        unresolved_hooks=["owed a favor"],
+    )
+    d = c.to_dict()
+    assert d == {
+        "id": "ally_a",
+        "name": "Alice Mercer",
+        "recent_turns": 1,
+        "total_turns": 3,
+        "conditions": ["poisoned"],
+        "unresolved_hooks": ["owed a favor"],
+    }
+    d["conditions"].append("prone")
+    assert c.conditions == ["poisoned"]
 
 
-# --- Fear (GM pool, cap 12) ----------------------------------------------- #
-
-def test_gain_fear_clamps_to_cap():
+def test_game_state_to_dict_serializes_and_copies():
     g = _state()
-    g.gain_fear(100)
-    assert g.fear == g.fear_max == 12
+    g.known_facts.append("The gate is locked")
+    g.active_npcs.append("Bram: watchman")
+    g.characters["ally_a"] = CharacterState(id="ally_a", name="Alice Mercer")
 
-
-def test_spend_fear_succeeds_when_affordable():
-    g = _state()
-    g.gain_fear(3)
-    assert g.spend_fear(2) is True
-    assert g.fear == 1
-
-
-def test_spend_fear_fails_and_does_not_change_when_short():
-    g = _state()
-    g.gain_fear(1)
-    assert g.spend_fear(2) is False
-    assert g.fear == 1
-
-
-def test_negative_amounts_never_change_fear():
-    g = _state()
-    g.gain_fear(3)
-    g.gain_fear(-5)
-    assert g.fear == 3  # negative gain is a no-op
-    g.spend_fear(-5)
-    assert g.fear == 3  # negative spend is a no-op, not a backdoor gain
-
-
-# --- serialization carries the new fields --------------------------------- #
-
-def test_to_dict_includes_fear_and_character_hope():
-    g = _state()
-    g.gain_fear(4)
-    g.characters["p"] = CharacterState(id="p", name="P", hope=2)
     d = g.to_dict()
-    assert d["fear"] == 4
-    assert d["fear_max"] == 12
-    assert d["characters"]["p"]["hope"] == 2
-    assert d["characters"]["p"]["hope_max"] == 6
+    assert d["location"] == "Harbor"
+    assert d["scene_type"] == "narrative"
+    assert d["known_facts"] == ["The gate is locked"]
+    assert d["active_npcs"] == ["Bram: watchman"]
+    assert d["characters"]["ally_a"]["name"] == "Alice Mercer"
+    assert "fear" not in d
+    assert "hope" not in d["characters"]["ally_a"]
+
+    d["known_facts"].append("mutated")
+    assert g.known_facts == ["The gate is locked"]

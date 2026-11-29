@@ -38,6 +38,9 @@ class Beat:
     # by the scene tracker; deliberately left out of str(beat), so they never
     # enter the transcript or the story the models read.
     suggested_actions: list[str] = field(default_factory=list)
+    # Parsed from GM narration before tags are stripped from visible prose.
+    location_tag: str | None = None
+    combat_tag: str | None = None  # "start" | "end" | None
 
     def __str__(self) -> str:
         lines = [seg.render() for seg in self.segments if seg.text]

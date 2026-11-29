@@ -25,7 +25,9 @@ from pydantic import ValidationError
 
 from ttrpg_crew import session_log
 from ttrpg_crew.config_loader import config_section
+from ttrpg_crew.game.beat import Beat
 from ttrpg_crew.game.intent import classify_intent
+from ttrpg_crew.game.validator import extract_scene_tags
 from ttrpg_crew.game.scene_tracker import (
     SCENE_UPDATE_SCHEMA,
     apply_scene_update,
@@ -195,7 +197,6 @@ class TTRPGFlow:
             "party_members": ", ".join(
                 c.name for c in self.game_state.characters.values()
             ),
-            "protagonist": self.protagonist,
             "protagonist_name": self.protagonist_name,
         }
 
@@ -424,7 +425,7 @@ class TTRPGFlow:
         if player_input.strip():
             self.transcript.append(self.protagonist_name, player_input.strip())
         self.transcript.append("GM", str(result))
-        tagged_location = self._advance_scene(str(result))
+        tagged_location = self._advance_scene(result)
 
         # 7. Read the finished beat into scene memory + next-move suggestions.
         tracker_start = time.perf_counter()
@@ -449,20 +450,27 @@ class TTRPGFlow:
 
         return result
 
-    def _advance_scene(self, beat_text: str) -> bool:
-        """Light scene progression from GM tags in the narration.
+    def _advance_scene(self, beat: Beat | str) -> bool:
+        """Update location and scene_type from GM tags on the beat.
 
         Returns whether the GM set the location with a tag this beat (which
-        then outranks the scene tracker's reading).
+        outranks the scene tracker's reading).
         """
-        loc = re.search(r"\[LOCATION:\s*([^\]]+)\]", beat_text)
-        if loc:
-            self.game_state.location = loc.group(1).strip()
-        if "[COMBAT" in beat_text:
+        if isinstance(beat, Beat):
+            location = beat.location_tag
+            combat_event = beat.combat_tag
+        else:
+            _, location, combat_event = extract_scene_tags(beat)
+
+        if location:
+            self.game_state.location = location
+        if combat_event == "start":
             self.game_state.scene_type = "combat"
+        elif combat_event == "end":
+            self.game_state.scene_type = "narrative"
         elif self.game_state.scene_type == "opening":
             self.game_state.scene_type = "narrative"
-        return loc is not None
+        return location is not None
 
     def _track_scene(
         self, beat_text: str, player_input: str, *, tagged_location: bool
