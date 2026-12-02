@@ -28,7 +28,7 @@ def main() -> None:
     flow = _build_flow()
     print(
         f"\n[ab] model={getattr(flow.llm, 'model', '?')}  tier={flow.tier}  "
-        f"direct_companions={flow.use_direct_companions}\n"
+        "runner=direct\n"
     )
 
     companion_name = next(

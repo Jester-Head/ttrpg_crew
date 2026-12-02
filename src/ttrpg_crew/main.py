@@ -6,20 +6,14 @@ import json
 import os
 import sys
 import urllib.request
-import warnings
 
-# CrewAI warns that closure callbacks cannot be serialized for checkpointing;
-# checkpointing is unused here.
-warnings.filterwarnings("ignore", message=r".*callbacks cannot be serialized.*")
-
-# Windows consoles default to cp1252, which breaks CrewAI emoji logs and Unicode text.
+# Windows consoles default to cp1252, which mangles Unicode text in logs and narration.
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(encoding="utf-8", line_buffering=True)
     except (AttributeError, ValueError):
         pass
 
-from crewai import LLM
 from dotenv import load_dotenv
 
 from ttrpg_crew import session_log
@@ -33,6 +27,7 @@ from ttrpg_crew.game.commands import (
 )
 from ttrpg_crew.game.scene_tracker import pick_suggestion
 from ttrpg_crew.prompts.prompt_loader import resolve_tier_for_model
+from ttrpg_crew.services.llm_call import LLMConfig
 
 
 def _get_json(url: str):
@@ -69,13 +64,6 @@ def detect_loaded_model(base_url: str) -> str | None:
     return None
 
 
-def _env_flag(name: str, *, default: bool) -> bool:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return default
-    return raw.strip().lower() not in ("0", "false", "no", "off")
-
-
 def _build_flow() -> TTRPGFlow:
     """Configure local LLMs from environment and models.yaml and return a TTRPGFlow."""
     debug = bool(os.getenv("TTRPG_DEBUG"))
@@ -91,13 +79,26 @@ def _build_flow() -> TTRPGFlow:
         params.update(llm_cfg.get(role) or {})
         return params
 
-    def _make_llm(model_id: str, params: dict, *, url: str | None = None, key: str | None = None) -> LLM:
+    def _make_llm(
+        model_id: str, params: dict, *, url: str | None = None, key: str | None = None
+    ) -> LLMConfig:
         model = model_id if model_id.startswith("openai/") else f"openai/{model_id}"
-        return LLM(model=model, base_url=url or base_url, api_key=key or api_key, **params)
+        allowed = {
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty",
+            "timeout",
+            "max_tokens",
+            "reasoning_effort",
+        }
+        filtered = {k: v for k, v in params.items() if k in allowed}
+        return LLMConfig(model=model, base_url=url or base_url, api_key=key or api_key, **filtered)
 
     model_id = os.getenv("LOCAL_LLM_MODEL") or detect_loaded_model(base_url) or "local-model"
     tier = os.getenv("TTRPG_CREW_MODEL_TIER") or resolve_tier_for_model(model_id)
-    llm = _make_llm(model_id, base_params)
+    llm = _make_llm(model_id, _role_params("gm"))
+    companion_llm = _make_llm(model_id, _role_params("companion"))
 
     manager_model_id = os.getenv("LOCAL_MANAGER_MODEL")
     manager_llm = _make_llm(manager_model_id or model_id, _role_params("manager"))
@@ -120,28 +121,24 @@ def _build_flow() -> TTRPGFlow:
         )
 
     use_llm_moderator = bool(os.getenv("TTRPG_LLM_MODERATOR"))
-    use_direct_companions = _env_flag("TTRPG_DIRECT_COMPANIONS", default=False)
-
-    if debug:
-        print(f"[ttrpg] direct_companions={use_direct_companions}")
 
     session_log.set_meta(
         model=model_id,
         tier=tier,
         manager_model=manager_model_id or model_id,
         editor_model=editor_model_id or model_id,
-        direct_companions=use_direct_companions,
+        runner="direct",
     )
 
     return TTRPGFlow(
         llm=llm,
+        companion_llm=companion_llm,
         manager_llm=manager_llm,
         editor_llm=editor_llm,
         tracker_llm=tracker_llm,
         tier=tier,
         debug=debug,
         use_llm_moderator=use_llm_moderator,
-        use_direct_companions=use_direct_companions,
     )
 
 

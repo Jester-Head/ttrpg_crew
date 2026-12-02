@@ -1,11 +1,8 @@
-"""Runs GM and companion tasks for one beat, then audits and optionally edits outputs."""
+"""Runs GM and companion completions for one beat, then audits and optionally edits outputs."""
 
 from __future__ import annotations
 
-import time
 from typing import Any, Callable
-
-from crewai import Agent, Crew, Process, Task
 
 from ttrpg_crew import session_log
 from ttrpg_crew.game.beat import Beat, BeatSegment
@@ -25,27 +22,56 @@ from ttrpg_crew.prompts.directives import directive
 from ttrpg_crew.prompts.prompt_loader import load_task_config, load_task_for_game_state
 from ttrpg_crew.services import direct_companions
 from ttrpg_crew.services.agent_factory import build_agent
+from ttrpg_crew.services.llm_call import run_completion
+
+
+def _system_prompt(agent: Any) -> str:
+    if hasattr(agent, "format_system_prompt"):
+        return agent.format_system_prompt()
+    return "\n\n".join(
+        part
+        for part in (
+            (getattr(agent, "role", "") or "").strip(),
+            (
+                "Your goal: " + getattr(agent, "goal", "").strip()
+                if (getattr(agent, "goal", "") or "").strip()
+                else ""
+            ),
+            (getattr(agent, "backstory", "") or "").strip(),
+        )
+        if part
+    )
+
+
+def _task_user_prompt(task_config: dict[str, Any]) -> str:
+    parts = [str(task_config.get("description") or "").strip()]
+    expected = str(task_config.get("expected_output") or "").strip()
+    if expected:
+        parts.append("Output: " + expected)
+    return "\n\n".join(p for p in parts if p)
 
 
 class PromptBackedBeatRunner:
     def __init__(
         self,
-        gm_agent: Agent,
-        companion_agents: dict[str, Agent],
+        gm_agent: Any,
+        companion_agents: dict[str, Any],
         companion_prompt_vars: dict[str, dict[str, Any]],
         *,
         tier: str | None = None,
-        llm: str | None = None,
+        llm: Any = None,
+        companion_llm: Any = None,
         editor_llm: Any = None,
         auto_retry: bool = True,
         debug: bool = False,
-        direct_companions: bool = False,
+        direct_companions: bool = True,
     ):
         self.gm_agent = gm_agent
         self.companion_agents = companion_agents
         self.companion_prompt_vars = companion_prompt_vars
         self.tier = tier
         self.llm = llm
+        self.companion_llm = companion_llm if companion_llm is not None else llm
         self.editor_llm = editor_llm if editor_llm is not None else llm
         self.auto_retry = auto_retry
         self.debug = debug
@@ -78,21 +104,7 @@ class PromptBackedBeatRunner:
         on_segment: Callable[[BeatSegment], None] | None = None,
     ) -> Beat:
         stance_hints = stance_hints or {}
-        tasks: list[Task] = []
-        agents: list[Agent] = []
-
         timings: list[tuple[str, float]] = []
-        outputs: list[tuple[str, str]] = []
-        clock = {"last": 0.0}
-
-        def _timed_cb(label: str):
-            def cb(output: Any) -> None:
-                now = time.perf_counter()
-                timings.append((label, now - clock["last"]))
-                clock["last"] = now
-                outputs.append((label, getattr(output, "raw", str(output))))
-
-            return cb
 
         companions_speaking = ", ".join(
             str(self.companion_prompt_vars.get(sid, {}).get("character_name", sid))
@@ -120,116 +132,6 @@ class PromptBackedBeatRunner:
             "roll_resolution": roll_resolution,
         }
 
-        if gm_should_frame_first:
-            gm_task_config = load_task_for_game_state(
-                "gm",
-                common_vars,
-                game_state_name,
-                tier=self.tier,
-            )
-
-            gm_task = Task(
-                description=gm_task_config["description"],
-                expected_output=gm_task_config["expected_output"],
-                agent=self.gm_agent,
-                callback=_timed_cb("GM"),
-            )
-
-            tasks.append(gm_task)
-            agents.append(self.gm_agent)
-
-        if self.direct_companions:
-            if tasks:
-                gm_crew = Crew(
-                    agents=agents, tasks=tasks, process=Process.sequential, verbose=False
-                )
-                clock["last"] = time.perf_counter()
-                gm_crew.kickoff()
-                self._log_crew_tokens(gm_crew, timings, len(tasks))
-
-            gm_text = next((text for label, text in outputs if label == "GM"), "")
-            said: list[str] = [f"GM: {gm_text}"] if gm_text else []
-            companion_said: list[str] = []
-            for speaker_id in selected_speakers:
-                merged_vars = {
-                    **common_vars,
-                    **self.companion_prompt_vars[speaker_id],
-                    "party_members": self._party_for(speaker_id, protagonist_name),
-                    "beat_directives": self._beat_directives(
-                        speaker_id, beat_intent, selected_speakers, companion_said,
-                        player_input=player_input,
-                        stance_hint=stance_hints.get(speaker_id, ""),
-                    ),
-                }
-                system, user, name = direct_companions.companion_messages(
-                    agent=self.companion_agents[speaker_id],
-                    merged_vars=merged_vars,
-                    game_state_name=game_state_name,
-                    tier=self.tier,
-                    said_so_far=said,
-                )
-                text, secs, prompt_tokens, completion_tokens = (
-                    direct_companions.companion_call(
-                        self.llm, system, user, debug=self.debug
-                    )
-                )
-                timings.append((speaker_id, secs))
-                outputs.append((speaker_id, text))
-                said.append(f"{name}: {text}")
-                companion_said.append(f"{name}: {text}")
-                tps = (completion_tokens / secs) if (completion_tokens and secs) else 0.0
-                self._diag(
-                    f"[direct] {speaker_id}  prompt={prompt_tokens}  "
-                    f"completion={completion_tokens}  {secs:.1f}s  {tps:.1f} tok/s"
-                )
-        else:
-            for speaker_id in selected_speakers:
-                companion_agent = self.companion_agents[speaker_id]
-                companion_vars = {
-                    **common_vars,
-                    **self.companion_prompt_vars[speaker_id],
-                    "party_members": self._party_for(speaker_id, protagonist_name),
-                    "beat_directives": self._beat_directives(
-                        speaker_id, beat_intent, selected_speakers,
-                        player_input=player_input,
-                        stance_hint=stance_hints.get(speaker_id, ""),
-                    ),
-                }
-
-                companion_task_config = load_task_for_game_state(
-                    "companion",
-                    companion_vars,
-                    game_state_name,
-                    tier=self.tier,
-                )
-
-                companion_task = Task(
-                    description=companion_task_config["description"],
-                    expected_output=companion_task_config["expected_output"],
-                    agent=companion_agent,
-                    context=tasks.copy(),
-                    callback=_timed_cb(speaker_id),
-                )
-
-                tasks.append(companion_task)
-                agents.append(companion_agent)
-
-            if tasks:
-                crew = Crew(
-                    agents=agents,
-                    tasks=tasks,
-                    process=Process.sequential,
-                    verbose=False,
-                )
-
-                clock["last"] = time.perf_counter()
-                crew.kickoff()
-                self._log_crew_tokens(crew, timings, len(tasks))
-
-        if timings:
-            parts = "  ".join(f"{label}={secs:.1f}s" for label, secs in timings)
-            self._diag(f"[timing] beat breakdown: {parts}")
-
         companion_names = tuple(
             str(v.get("character_name")).strip()
             for v in self.companion_prompt_vars.values()
@@ -238,79 +140,180 @@ class PromptBackedBeatRunner:
 
         beat = Beat()
         prior_companion_lines: list[str] = []
-        for label, text in outputs:
-            self._diag(f"[output] {label}: {text}")
-            is_gm = label == "GM"
-            character_name = (
-                ""
-                if is_gm
-                else str(
-                    self.companion_prompt_vars.get(label, {}).get("character_name", label)
-                )
+        said: list[str] = []
+        companion_said: list[str] = []
+
+        if gm_should_frame_first:
+            gm_task_config = load_task_for_game_state(
+                "gm",
+                common_vars,
+                game_state_name,
+                tier=self.tier,
             )
-            if not is_gm:
-                text = strip_companion_prompt(text)
-            violations = self._audit_output(
-                label,
-                text,
+            gm_system = _system_prompt(self.gm_agent)
+            gm_user = _task_user_prompt(gm_task_config)
+            gm_tools = list(getattr(self.gm_agent, "tools", ()) or ())
+            gm_handlers = getattr(self.gm_agent, "tool_handlers", None) or None
+
+            res = run_completion(
+                self.llm,
+                gm_system,
+                gm_user,
+                tools=gm_tools or None,
+                tool_handlers=gm_handlers,
+                debug=self.debug,
+            )
+            timings.append(("GM", res.secs))
+            tps = (res.completion_tokens / res.secs) if (res.completion_tokens and res.secs) else 0.0
+            tool_note = f"  tools={res.tool_calls}" if res.tool_calls else ""
+            cache_note = f" (cached {res.cached_prompt_tokens})" if res.cached_prompt_tokens else ""
+            self._diag(
+                f"[direct] GM  prompt={res.prompt_tokens}{cache_note}  "
+                f"completion={res.completion_tokens}  {res.secs:.1f}s  {tps:.1f} tok/s{tool_note}"
+            )
+
+            segment = self._process_output(
+                "GM",
+                res.text,
+                beat=beat,
                 protagonist_name=protagonist_name,
-                companions=companion_names,
-                character_name=character_name,
+                companion_names=companion_names,
                 prior_companion_lines=prior_companion_lines,
+                on_segment=on_segment,
             )
-            for v in violations:
-                self._diag(f"[audit] {label}: {v.rule} — {v.detail}")
+            if segment is not None:
+                said.append(f"GM: {segment.text}")
 
-            if violations and self.auto_retry:
-                edited = self._edit_output(label, text, violations, protagonist_name)
-                if not is_gm:
-                    edited = strip_companion_prompt(edited)
-                if edited.strip():
-                    tags_preserved = True
-                    if is_gm:
-                        orig_roll = extract_roll_tag(text)[1]
-                        orig_combat = extract_scene_tags(text)[2]
-                        orig_spec = extract_combat_spec(text)
-                        if orig_roll is not None and extract_roll_tag(edited)[1] is None:
-                            tags_preserved = False
-                        if orig_combat is not None and extract_scene_tags(edited)[2] != orig_combat:
-                            tags_preserved = False
-                        if orig_spec is not None and extract_combat_spec(edited) != orig_spec:
-                            tags_preserved = False
-                    if not tags_preserved:
-                        self._diag(f"[audit] {label}: editor dropped mechanical tag, kept original")
-                    else:
-                        remaining = self._audit_output(
-                            label,
-                            edited,
-                            protagonist_name=protagonist_name,
-                            companions=companion_names,
-                            character_name=character_name,
-                            prior_companion_lines=prior_companion_lines,
-                        )
-                        if len(remaining) < len(violations):
-                            text = edited
-                            fixed = len(violations) - len(remaining)
-                            self._diag(
-                                f"[audit] {label}: editor fixed {fixed}/{len(violations)} issue(s)"
-                            )
-                        else:
-                            self._diag(f"[audit] {label}: editor no better, kept original")
-                else:
-                    self._diag(f"[audit] {label}: editor returned empty text, kept original")
+        for speaker_id in selected_speakers:
+            merged_vars = {
+                **common_vars,
+                **self.companion_prompt_vars[speaker_id],
+                "party_members": self._party_for(speaker_id, protagonist_name),
+                "beat_directives": self._beat_directives(
+                    speaker_id,
+                    beat_intent,
+                    selected_speakers,
+                    companion_said,
+                    player_input=player_input,
+                    stance_hint=stance_hints.get(speaker_id, ""),
+                ),
+            }
+            system, user, name = direct_companions.companion_messages(
+                agent=self.companion_agents[speaker_id],
+                merged_vars=merged_vars,
+                game_state_name=game_state_name,
+                tier=self.tier,
+                said_so_far=said,
+            )
+            text, secs, prompt_tokens, completion_tokens = direct_companions.companion_call(
+                self.companion_llm, system, user, debug=self.debug
+            )
+            timings.append((speaker_id, secs))
+            tps = (completion_tokens / secs) if (completion_tokens and secs) else 0.0
+            self._diag(
+                f"[direct] {speaker_id}  prompt={prompt_tokens}  "
+                f"completion={completion_tokens}  {secs:.1f}s  {tps:.1f} tok/s"
+            )
 
-            if not is_gm:
-                prior_companion_lines.append(text)
+            segment = self._process_output(
+                speaker_id,
+                text,
+                beat=beat,
+                protagonist_name=protagonist_name,
+                companion_names=companion_names,
+                prior_companion_lines=prior_companion_lines,
+                on_segment=on_segment,
+            )
+            if segment is not None and not segment.text.lower().startswith("[observes"):
+                said.append(f"{name}: {segment.text}")
+                companion_said.append(f"{name}: {segment.text}")
 
-            segment = self._build_segment(label, text, beat)
-            if segment and on_segment is not None:
-                try:
-                    on_segment(segment)
-                except Exception as exc:
-                    self._diag(f"[segment] on_segment callback failed: {exc}")
+        if timings:
+            parts = "  ".join(f"{label}={secs:.1f}s" for label, secs in timings)
+            self._diag(f"[timing] beat breakdown: {parts}")
 
         session_log.beat(player_input.strip() or "Opening", str(beat))
         return beat
+
+    def _process_output(
+        self,
+        label: str,
+        text: str,
+        *,
+        beat: Beat,
+        protagonist_name: str,
+        companion_names: tuple[str, ...],
+        prior_companion_lines: list[str],
+        on_segment: Callable[[BeatSegment], None] | None,
+    ) -> BeatSegment | None:
+        self._diag(f"[output] {label}: {text}")
+        is_gm = label == "GM"
+        character_name = (
+            ""
+            if is_gm
+            else str(self.companion_prompt_vars.get(label, {}).get("character_name", label))
+        )
+        if not is_gm:
+            text = strip_companion_prompt(text)
+        violations = self._audit_output(
+            label,
+            text,
+            protagonist_name=protagonist_name,
+            companions=companion_names,
+            character_name=character_name,
+            prior_companion_lines=prior_companion_lines,
+        )
+        for v in violations:
+            self._diag(f"[audit] {label}: {v.rule} — {v.detail}")
+
+        if violations and self.auto_retry:
+            edited = self._edit_output(label, text, violations, protagonist_name)
+            if not is_gm:
+                edited = strip_companion_prompt(edited)
+            if edited.strip():
+                tags_preserved = True
+                if is_gm:
+                    orig_roll = extract_roll_tag(text)[1]
+                    orig_combat = extract_scene_tags(text)[2]
+                    orig_spec = extract_combat_spec(text)
+                    if orig_roll is not None and extract_roll_tag(edited)[1] is None:
+                        tags_preserved = False
+                    if orig_combat is not None and extract_scene_tags(edited)[2] != orig_combat:
+                        tags_preserved = False
+                    if orig_spec is not None and extract_combat_spec(edited) != orig_spec:
+                        tags_preserved = False
+                if not tags_preserved:
+                    self._diag(f"[audit] {label}: editor dropped mechanical tag, kept original")
+                else:
+                    remaining = self._audit_output(
+                        label,
+                        edited,
+                        protagonist_name=protagonist_name,
+                        companions=companion_names,
+                        character_name=character_name,
+                        prior_companion_lines=prior_companion_lines,
+                    )
+                    if len(remaining) < len(violations):
+                        text = edited
+                        fixed = len(violations) - len(remaining)
+                        self._diag(
+                            f"[audit] {label}: editor fixed {fixed}/{len(violations)} issue(s)"
+                        )
+                    else:
+                        self._diag(f"[audit] {label}: editor no better, kept original")
+            else:
+                self._diag(f"[audit] {label}: editor returned empty text, kept original")
+
+        if not is_gm:
+            prior_companion_lines.append(text)
+
+        segment = self._build_segment(label, text, beat)
+        if segment and on_segment is not None:
+            try:
+                on_segment(segment)
+            except Exception as exc:
+                self._diag(f"[segment] on_segment callback failed: {exc}")
+        return segment
 
     def _audit_output(
         self,
@@ -372,20 +375,6 @@ class PromptBackedBeatRunner:
             print(line)
         session_log.diag(line)
 
-    def _log_crew_tokens(self, crew: Crew, timings: list, task_count: int) -> None:
-        um = getattr(crew, "usage_metrics", None)
-        if um is None:
-            return
-        gen_secs = sum(secs for _, secs in timings) or 1e-9
-        pt = getattr(um, "prompt_tokens", 0) or 0
-        cached = getattr(um, "cached_prompt_tokens", 0) or 0
-        ct = getattr(um, "completion_tokens", 0) or 0
-        reqs = getattr(um, "successful_requests", 0) or 0
-        self._diag(
-            f"[tokens] prompt={pt} (cached {cached})  completion={ct}  "
-            f"requests={reqs} vs tasks={task_count}  {ct / gen_secs:.1f} completion tok/s"
-        )
-
     def _party_for(self, speaker_id: str, protagonist_name: str) -> str:
         """Return party roster excluding speaker_id to avoid third-person self-references."""
         others = [
@@ -429,9 +418,6 @@ class PromptBackedBeatRunner:
         ]
         if others:
             lines.append(directive("also_speaking", others=", ".join(others)))
-        if said_lines:
-            lines.append(directive("already_said"))
-            lines.extend(f"    {said}" for said in said_lines)
         if others or said_lines:
             lines.append(directive("anti_echo", name=name))
         return "\n".join(lines) if len(lines) > 1 else ""
@@ -484,15 +470,10 @@ class PromptBackedBeatRunner:
             tier=self.tier,
             task_key="base",
         )
-        editor_task = Task(
-            description=task_config["description"],
-            expected_output=task_config["expected_output"],
-            agent=editor_agent,
+        res = run_completion(
+            self.editor_llm,
+            editor_agent.format_system_prompt(),
+            _task_user_prompt(task_config),
+            debug=self.debug,
         )
-        crew = Crew(
-            agents=[editor_agent],
-            tasks=[editor_task],
-            process=Process.sequential,
-            verbose=False,
-        )
-        return normalize_rewrite(str(crew.kickoff()), character_name)
+        return normalize_rewrite(res.text, character_name)

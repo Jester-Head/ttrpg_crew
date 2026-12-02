@@ -28,14 +28,18 @@ retrieval:
   chunk_overlap: 150
   top_k: 5
 
-# Do not set max_tokens here; CrewAI returns empty responses against local
-# OpenAI-compatible servers when max_tokens is set. Use timeout instead.
+# Use timeout instead of max_tokens so local models do not truncate mid-beat.
+# reasoning_effort: none disables hidden thinking tokens on reasoning models for
+# responsive local play (ignored automatically if a server does not support it).
 llm:
   defaults:
     temperature: 0.8
     top_p: 0.95
     frequency_penalty: 0.05
     timeout: 300
+    reasoning_effort: none
+  gm: {}
+  companion: {}
   manager:
     temperature: 0.2
   editor:

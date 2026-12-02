@@ -187,36 +187,30 @@ def test_advance_scene_enters_and_exits_combat():
 
 
 def test_editor_cannot_drop_roll_or_combat_tags(monkeypatch):
+    from ttrpg_crew.services.llm_call import CompletionResult
+
     monkeypatch.setattr(session_log, "beat", lambda *args, **kwargs: None)
     monkeypatch.setattr(session_log, "diag", lambda *args, **kwargs: None)
-
-    class _FakeCrew:
-        usage_metrics = None
-
-        def __init__(self, *, agents, tasks, process, verbose):
-            self._tasks = tasks
-
-        def kickoff(self):
-            for t in self._tasks:
-                t.callback(
-                    "Rain — cold — sharp — hits the latch. [ROLL: skill=Stealth dc=14] [COMBAT: bandit]"
-                )
-
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(beat_runner, "Crew", _FakeCrew)
-    monkeypatch.setattr(beat_runner, "Task", lambda **kw: SimpleNamespace(**kw))
     monkeypatch.setattr(
         beat_runner,
         "load_task_for_game_state",
         lambda *args, **kwargs: {"description": "d", "expected_output": "e"},
+    )
+    monkeypatch.setattr(
+        beat_runner,
+        "run_completion",
+        lambda *args, **kwargs: CompletionResult(
+            text="Rain — cold — sharp — hits the latch. [ROLL: skill=Stealth dc=14] [COMBAT: bandit]",
+            secs=0.1,
+            prompt_tokens=20,
+            completion_tokens=10,
+        ),
     )
 
     runner = beat_runner.PromptBackedBeatRunner(
         gm_agent=_StubAgent(),
         companion_agents={},
         companion_prompt_vars=_prompt_vars(),
-        direct_companions=True,
         auto_retry=True,
     )
     # Editor removes em-dashes but drops both mechanical tags -> must keep original.
@@ -242,6 +236,118 @@ def test_editor_cannot_drop_roll_or_combat_tags(monkeypatch):
     assert beat.roll_request.target == "stealth"
     assert beat.combat_tag == "start"
     assert beat.combat_adversary == "bandit"
+
+
+def test_companion_messages_places_said_so_far_at_end_for_recency():
+    system, user, name = direct_companions.companion_messages(
+        agent=_StubAgent(),
+        merged_vars={
+            "character_name": "Alice Mercer",
+            "party_members": "Clara Stone, Bob Vance",
+            "protagonist_name": "Clara Stone",
+            "scene_context": "Dock",
+            "recent_story": "Earlier on the quay, a bell tolled.",
+            "examples": [],
+            "beat_directives": 'THIS BEAT:\n- The player is asking YOU (Alice Mercer) a direct question: "Are the canals safe?"',
+        },
+        game_state_name="narrative",
+        tier="medium",
+        said_so_far=["GM: A lantern swings out of the fog.", 'Bob Vance: "Keep low."'],
+    )
+    assert name == "Alice Mercer"
+    assert "Companion" in system
+    assert user.index("Earlier on the quay") < user.index("So far this beat:")
+    assert user.index("Bob Vance") < user.index("THIS BEAT:")
+    assert user.index("Are the canals safe?") < user.index("Respond now as Alice Mercer")
+
+
+def test_run_completion_executes_native_tool_calls_and_falls_back(monkeypatch):
+    from types import SimpleNamespace
+    from ttrpg_crew.services import llm_call
+
+    calls = 0
+
+    def _fake_chat(llm, messages, **extra):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            assert "tools" in extra
+            tc = SimpleNamespace(
+                id="call_1",
+                function=SimpleNamespace(
+                    name="search_world_knowledge",
+                    arguments='{"query": "grappling"}',
+                ),
+            )
+            msg = SimpleNamespace(content="", tool_calls=[tc])
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg)],
+                usage=SimpleNamespace(prompt_tokens=30, completion_tokens=8),
+            )
+        assert any(m.get("role") == "tool" and "Grappled" in m.get("content", "") for m in messages)
+        msg = SimpleNamespace(content="The guard lunges for your collar. What do you do?", tool_calls=[])
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=msg)],
+            usage=SimpleNamespace(prompt_tokens=50, completion_tokens=12),
+        )
+
+    monkeypatch.setattr(llm_call, "chat_completion", _fake_chat)
+    res = llm_call.run_completion(
+        llm_call.LLMConfig(model="openai/test"),
+        "sys",
+        "usr",
+        tools=[{"type": "function", "function": {"name": "search_world_knowledge"}}],
+        tool_handlers={"search_world_knowledge": lambda query: f"SRD: Grappled ({query})"},
+    )
+    assert res.tool_calls == 1
+    assert "guard lunges" in res.text
+    assert res.prompt_tokens == 80
+    assert res.completion_tokens == 20
+
+    # Unsupported tool calling falls back cleanly to a plain call without tools.
+    def _reject_tools(llm, messages, **extra):
+        if "tools" in extra:
+            raise RuntimeError("tools not supported")
+        msg = SimpleNamespace(content="Plain reply.", tool_calls=[])
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=None)
+
+    monkeypatch.setattr(llm_call, "chat_completion", _reject_tools)
+    fallback = llm_call.run_completion(
+        llm_call.LLMConfig(model="openai/test"),
+        "sys",
+        "usr",
+        tools=[{"type": "function", "function": {"name": "search_world_knowledge"}}],
+        tool_handlers={"search_world_knowledge": lambda query: "ignored"},
+    )
+    assert fallback.text == "Plain reply."
+    assert fallback.tool_calls == 0
+
+
+def test_chat_completion_drops_unsupported_reasoning_effort(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from ttrpg_crew.services import llm_call
+
+    seen_kwargs: list[dict] = []
+
+    def _reject_reasoning(**kw):
+        seen_kwargs.append(kw)
+        if "reasoning_effort" in kw:
+            raise RuntimeError("unsupported param: reasoning_effort")
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="OK", tool_calls=[]))],
+            usage=None,
+        )
+
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=_reject_reasoning))
+    resp = llm_call.chat_completion(
+        llm_call.LLMConfig(model="openai/test", reasoning_effort="none"),
+        [{"role": "user", "content": "hi"}],
+    )
+    assert resp.choices[0].message.content == "OK"
+    assert len(seen_kwargs) == 2
+    assert seen_kwargs[0]["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in seen_kwargs[1]
 
 
 def test_grounding_lore_skips_srd_only_retrieval(monkeypatch):

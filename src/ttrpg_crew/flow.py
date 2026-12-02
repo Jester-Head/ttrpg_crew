@@ -7,7 +7,6 @@ import re
 import time
 from typing import Any
 
-from crewai import Crew, Process, Task
 from pydantic import ValidationError
 
 from ttrpg_crew import session_log
@@ -56,7 +55,10 @@ from ttrpg_crew.services.knowledge import (
     sample_style_cues,
     search_knowledge,
 )
-from ttrpg_crew.tools.knowledge_tool import search_world_knowledge
+from ttrpg_crew.tools.knowledge_tool import (
+    KNOWLEDGE_TOOL_HANDLERS,
+    SEARCH_WORLD_KNOWLEDGE_SPEC,
+)
 
 
 class TTRPGFlow:
@@ -68,19 +70,21 @@ class TTRPGFlow:
         game_state: GameState | None = None,
         tier: str | None = None,
         llm: Any = None,
+        companion_llm: Any = None,
         manager_llm: Any = None,
         editor_llm: Any = None,
         tracker_llm: Any = None,
         protagonist_name: str = "Player",
         debug: bool = False,
         use_llm_moderator: bool = False,
-        use_direct_companions: bool = False,
+        use_direct_companions: bool = True,
     ) -> None:
         self.use_llm_moderator = use_llm_moderator
         self.use_direct_companions = use_direct_companions
         self.debug = debug
         self.tier = tier
         self.llm = llm
+        self.companion_llm = companion_llm or llm
         self.manager_llm = manager_llm or llm
         self.editor_llm = editor_llm or llm
         self.tracker_llm = tracker_llm or self.manager_llm
@@ -252,18 +256,17 @@ class TTRPGFlow:
                 self.game_state.scene_type,
                 tier=self.tier,
             )
-            task = Task(
-                description=task_config["description"],
-                expected_output=task_config["expected_output"],
-                agent=manager_agent,
+            user_prompt = task_config["description"].strip()
+            expected = str(task_config.get("expected_output") or "").strip()
+            if expected:
+                user_prompt += "\n\nOutput: " + expected
+            raw = json_completion(
+                self.manager_llm,
+                manager_agent.format_system_prompt(),
+                user_prompt,
+                schema=ModeratorSelection.model_json_schema(),
+                name="moderator_selection",
             )
-            crew = Crew(
-                agents=[manager_agent],
-                tasks=[task],
-                process=Process.sequential,
-                verbose=False,
-            )
-            raw = str(crew.kickoff())
             selection = self._parse_selection(raw, available_speakers)
         except (ValidationError, ValueError, KeyError):
             selection = None
@@ -323,10 +326,12 @@ class TTRPGFlow:
             selection.gm_should_frame_first = True
         moderator_secs = time.perf_counter() - moderator_start
 
-        # CrewAI ReAct tools stall small/medium models; only attach tools on large tier.
-        gm_tools: list[Any] = []
+        # Attach native knowledge-lookup tool on large tier when the index is ready.
+        gm_tools: list[dict[str, Any]] = []
+        gm_handlers: dict[str, Any] = {}
         if self.tier in (None, "large") and self.knowledge_ready:
-            gm_tools.append(search_world_knowledge)
+            gm_tools.append(SEARCH_WORLD_KNOWLEDGE_SPEC)
+            gm_handlers.update(KNOWLEDGE_TOOL_HANDLERS)
 
         gm_agent = build_agent(
             "gm",
@@ -334,6 +339,7 @@ class TTRPGFlow:
             tier=self.tier,
             llm=self.llm,
             tools=gm_tools,
+            tool_handlers=gm_handlers,
             verbose=self.debug,
         )
         companion_agents = {
@@ -353,6 +359,7 @@ class TTRPGFlow:
             companion_prompt_vars=companion_prompt_vars,
             tier=self.tier,
             llm=self.llm,
+            companion_llm=self.companion_llm,
             editor_llm=self.editor_llm,
             debug=self.debug,
             direct_companions=self.use_direct_companions,
