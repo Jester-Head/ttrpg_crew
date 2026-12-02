@@ -25,6 +25,7 @@ from dotenv import load_dotenv
 from ttrpg_crew import session_log
 from ttrpg_crew.config_loader import config_section
 from ttrpg_crew.flow import TTRPGFlow
+from ttrpg_crew.game.commands import handle_slash_command, run_roll_pause
 from ttrpg_crew.game.scene_tracker import pick_suggestion
 from ttrpg_crew.prompts.prompt_loader import resolve_tier_for_model
 
@@ -159,6 +160,35 @@ def run():
         print(f"\n{cue}… (a moment on a local model)\n", flush=True)
 
         beat = flow.kickoff(player_input=player_input, on_segment=_print_segment)
+
+        pending_replacement = ""
+        roll_depth = 0
+        while beat.roll_request is not None and roll_depth < 3:
+            roll_depth += 1
+            outcome = run_roll_pause(
+                beat.roll_request,
+                flow.game_state,
+                on_log=session_log.log_resolution,
+            )
+            if outcome.status == "resolved" and outcome.result is not None:
+                receipt = outcome.result.format_receipt()
+                if outcome.helped_by:
+                    receipt += f" (Helped by {outcome.helped_by})"
+                print("\nThe world responds… (a moment on a local model)\n", flush=True)
+                beat = flow.kickoff(
+                    player_input=receipt,
+                    roll_resolution=outcome.gm_resolution,
+                    force_gm_frame=True,
+                    on_segment=_print_segment,
+                )
+            else:
+                pending_replacement = outcome.replacement_input
+                break
+
+        if pending_replacement:
+            player_input = pending_replacement
+            continue
+
         if beat.closing_prompt:
             print(beat.closing_prompt + "\n", flush=True)
 
@@ -170,16 +200,25 @@ def run():
             hint = "Pick a number, or type your own action." if suggestions else (
                 "Type your action and press Enter."
             )
-            print(f"\n({hint} 'quit' to leave.)", flush=True)
+            print(f"\n({hint} '/help' for commands, 'quit' to leave.)", flush=True)
             first = False
 
-        try:
-            player_input = input("\n> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            player_input = "quit"
+        while True:
+            try:
+                player_input = input("\n> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                player_input = "quit"
 
-        if player_input.lower() in _QUIT:
-            print("\nThe gaslight dims. Farewell.")
+            if player_input.lower() in _QUIT:
+                print("\nThe gaslight dims. Farewell.")
+                return
+
+            cmd_res = handle_slash_command(player_input, flow.game_state)
+            if cmd_res is not None:
+                print("\n" + cmd_res.text, flush=True)
+                for rec in cmd_res.log_records:
+                    session_log.log_resolution(rec)
+                continue
             break
 
         picked = pick_suggestion(player_input, suggestions)

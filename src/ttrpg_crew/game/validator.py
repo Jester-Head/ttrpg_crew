@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ttrpg_crew.config_loader import config_section, load_text_lines
+from ttrpg_crew.game.roll_request import RollRequest, parse_roll_tag
 
 _CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 
@@ -73,6 +74,18 @@ _MECH_RE = re.compile(
     r"\bsaving\s+throws?\b|\bspell\s+slots?\b|\bproficiency\s+bonus\b|"
     r"\bability\s+checks?\b|\bheroic\s+inspiration\b|"
     r"\bspend(?:s|ing)?\s+(?:my\s+|your\s+)?inspiration\b",
+    re.I,
+)
+
+# Flags GM narration that invents dice rolls, totals, or HP/damage numbers.
+# Does not flag plain DC references in stakes or stripped [ROLL: ...] tags.
+_GM_FABRICATED_MECH_RE = re.compile(
+    r"\b\d+d\d+\b"
+    r"|\b(?:you\s+)?roll(?:s|ed)?\s+(?:a\s+)?(?:natural\s+)?\d+\b"
+    r"|\bnatural\s+(?:1|20)\b"
+    r"|\b\d+\s*[+-]\s*\d+\s*=\s*\d+\b"
+    r"|\b(?:take|takes|took|lose|loses|lost|deal|deals|dealt|regain|regains|heal|heals)\s+\d+\s+(?:points?\s+of\s+)?(?:damage|HP|hit\s+points?)\b"
+    r"|(?-i:\b\d+\s+HP\b)",
     re.I,
 )
 
@@ -208,7 +221,22 @@ def audit_gm(
         )
 
     visible_text, _, _ = extract_scene_tags(text)
-    if "?" not in visible_text[-120:]:
+    visible_text, roll_request = extract_roll_tag(visible_text)
+
+    m = _GM_FABRICATED_MECH_RE.search(visible_text)
+    if m:
+        violations.append(
+            Violation(
+                "gm_fabricated_roll",
+                f"invents dice, totals, or HP math: {_snippet(m)}",
+                suggestion=(
+                    "never roll dice or invent roll totals or HP numbers; frame the "
+                    "stakes and emit [ROLL: skill=<Skill> dc=<N>] so the engine resolves it"
+                ),
+            )
+        )
+
+    if roll_request is None and "?" not in visible_text[-120:]:
         violations.append(
             Violation(
                 "missing_prompt",
@@ -257,6 +285,33 @@ def extract_scene_tags(text: str) -> tuple[str, str | None, str | None]:
     cleaned = re.sub(r" ?\n ?", "\n", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned, location, combat_event
+
+
+_ROLL_TAG_RE = re.compile(r"\[ROLL:\s*(?P<body>[^\]]+)\]", re.I)
+
+
+def extract_roll_tag(text: str) -> tuple[str, RollRequest | None]:
+    """Parse and strip [ROLL: ...] tags from GM text.
+
+    Returns (cleaned_text, roll_request). When multiple valid tags appear, the
+    last one wins.
+    """
+    request: RollRequest | None = None
+    found_any = False
+    for match in _ROLL_TAG_RE.finditer(text):
+        found_any = True
+        parsed = parse_roll_tag(match.group("body"))
+        if parsed is not None:
+            request = parsed
+
+    if not found_any:
+        return text, None
+
+    cleaned = _ROLL_TAG_RE.sub("", text)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r" ?\n ?", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned, request
 
 
 # Leading wrapper requires whitespace or start-of-string so closing dialogue quotes stay intact.

@@ -4,7 +4,7 @@ base:
   description: >
     Rewrite the {{ role_kind }} text at the bottom. Apply ONLY the fixes listed
     below and keep everything else — the same actions, choices, and outcome, and
-    any [LOCATION:], [COMBAT:], or [COMBAT_END] tags exactly as they appear.
+    any [ROLL:], [LOCATION:], [COMBAT:], or [COMBAT_END] tags exactly as they appear.
 
     Fixes to apply:
     {{ violations }}
@@ -42,4 +42,4 @@ base:
 
   expected_output: >
     Only the rewritten in-fiction text — no labels, no surrounding quotes, no
-    JSON, no markdown, no commentary. Preserve any [LOCATION:]/[COMBAT:]/[COMBAT_END] tags.
+    JSON, no markdown, no commentary. Preserve any [ROLL:]/[LOCATION:]/[COMBAT:]/[COMBAT_END] tags.

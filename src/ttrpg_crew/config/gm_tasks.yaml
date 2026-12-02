@@ -76,8 +76,11 @@ _defaults:
       current scene. Reward clever thinking; let carelessness cost naturally.
 
     D&D (when mechanics apply):
-    - Checks are d20 + modifier vs a DC. State stakes before any roll.
-    - Never roll for the player. DC 10 Easy, 15 Medium, 20 Hard, 25 Very Hard.
+    - Checks and saves are resolved by the game engine, never by you.
+    - Never roll dice, invent roll totals, or state HP/damage math yourself.
+    - When an action is risky or uncertain, state what is at stake, emit one
+      [ROLL: ...] tag, and stop so the engine pauses for the player to roll.
+    - DC 10 Easy, 15 Medium, 20 Hard, 25 Very Hard.
     - Failed rolls: complications, not blocks — fail forward.
 
     Naming:
@@ -90,6 +93,9 @@ _defaults:
     - Available names — {{ name_pool }}
 
     Tags (only when genuinely required):
+    - Skill check: [ROLL: skill=Stealth dc=14] (optional adv=true or dis=true)
+    - Saving throw: [ROLL: save=DEX dc=13]
+    - Ability check: [ROLL: ability=STR dc=12]
     - Location change: [LOCATION: Name]
     - Combat start: [COMBAT: adversary_key]
     - Combat end: [COMBAT_END]
@@ -125,6 +131,11 @@ narrative:
 
     Player action or prompt:
     {{ player_input }}
+
+    {% if roll_resolution is defined and roll_resolution %}
+    Engine-resolved roll (authoritative — narrate this exact outcome):
+    {{ roll_resolution }}
+    {% endif %}
 
     Campaign notes:
     {{ campaign_notes }}
@@ -203,6 +214,11 @@ combat:
     Player action:
     {{ player_input }}
 
+    {% if roll_resolution is defined and roll_resolution %}
+    Engine-resolved roll (authoritative — narrate this exact outcome):
+    {{ roll_resolution }}
+    {% endif %}
+
     {% if combat_state %}
     Current combat state:
     {{ combat_state }}
@@ -268,15 +284,18 @@ model_tiers:
         {% if recent_story %}Story so far (already happened — continue from the
         last line, stay consistent with every name, fact, and position in it;
         never re-introduce the scene): {{ recent_story }}{% endif %}
-        Player: {{ player_input }}. d20 + modifier vs DC; stakes before rolls; fail forward.
+        Player: {{ player_input }}.
+        {% if roll_resolution is defined and roll_resolution %}Resolved roll (narrate this exact outcome): {{ roll_resolution }}{% endif %}
+        Never roll dice or invent numbers; for risky checks state stakes and emit [ROLL: skill=<Skill> dc=<N>] or [ROLL: save=<Ability> dc=<N>]. Fail forward.
 
     combat:
       description: >
         Combat beat. Context: {{ scene_context }}. Player: {{ player_input }}.
+        {% if roll_resolution is defined and roll_resolution %}Resolved roll (narrate this exact outcome): {{ roll_resolution }}{% endif %}
         {% if scene_memory %}Tracked so far (don't contradict): {{ scene_memory }}{% endif %}
         {% if recent_story %}Story so far (stay consistent; don't re-set the
         scene): {{ recent_story }}{% endif %}
-        Tight pacing. Stakes + DC before rolls. [COMBAT: key] when fight starts; [COMBAT_END] when it ends.
+        Tight pacing. Never roll dice; use [ROLL: ...] for checks/saves, [COMBAT: key] when fight starts, [COMBAT_END] when it ends.
 
     opening_scene:
       description: >
@@ -313,17 +332,19 @@ model_tiers:
     narrative:
       description: >
         GM beat. Player: {{ player_input }}. Scene: {{ scene_context }}.
+        {% if roll_resolution is defined and roll_resolution %}Resolved roll (narrate this outcome): {{ roll_resolution }}{% endif %}
         {% if scene_memory %}Known: {{ scene_memory }}{% endif %}
         {% if recent_story %}Story so far (continue it, stay consistent, never
         restart the scene): {{ recent_story }}{% endif %}
-        Party: {{ party_members }}. Fail forward. Never narrate the player.
+        Party: {{ party_members }}. Never roll dice; emit [ROLL: skill=<Skill> dc=<N>] for risky checks. Fail forward. Never narrate the player.
 
     combat:
       description: >
         Combat. Player: {{ player_input }}. Scene: {{ scene_context }}.
+        {% if roll_resolution is defined and roll_resolution %}Resolved roll (narrate this outcome): {{ roll_resolution }}{% endif %}
         {% if scene_memory %}Known: {{ scene_memory }}{% endif %}
         {% if recent_story %}So far: {{ recent_story }}{% endif %}
-        Fast pacing. Stakes before rolls. [COMBAT: enemy] when fight starts; [COMBAT_END] when it ends.
+        Fast pacing. Never roll dice; use [ROLL: ...] for checks/saves, [COMBAT: enemy] when fight starts, [COMBAT_END] when it ends.
 
     opening_scene:
       description: >

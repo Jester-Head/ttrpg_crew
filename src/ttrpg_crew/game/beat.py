@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ttrpg_crew.game.roll_request import RollRequest
 
 
 @dataclass
@@ -27,6 +31,7 @@ class Beat:
     suggested_actions: list[str] = field(default_factory=list)
     location_tag: str | None = None
     combat_tag: str | None = None  # "start" | "end" | None
+    roll_request: RollRequest | None = None
 
     def __str__(self) -> str:
         lines = [seg.render() for seg in self.segments if seg.text]

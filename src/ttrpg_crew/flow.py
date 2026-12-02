@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from ttrpg_crew import session_log
 from ttrpg_crew.config_loader import config_section
 from ttrpg_crew.game.beat import Beat
+from ttrpg_crew.game.dnd_sheet import build_character_sheet
 from ttrpg_crew.game.intent import classify_intent
 from ttrpg_crew.game.validator import extract_scene_tags
 from ttrpg_crew.game.scene_tracker import (
@@ -53,7 +54,6 @@ from ttrpg_crew.services.knowledge import (
     sample_style_cues,
     search_knowledge,
 )
-from ttrpg_crew.tools.dice_tool import roll_dice
 from ttrpg_crew.tools.knowledge_tool import search_world_knowledge
 
 
@@ -94,11 +94,41 @@ class TTRPGFlow:
         self.character_profiles = load_character_profiles()
         self.game_state = game_state or self._new_game_state()
 
-        for character_id, profile in self.character_profiles.items():
-            self.game_state.characters.setdefault(
-                character_id,
-                CharacterState(id=character_id, name=profile.get("name", character_id)),
+        if self.game_state.protagonist is None:
+            pc_sheet = build_character_sheet(pc, fallback_name=self.protagonist_name)
+            sheet_block = pc.get("sheet") if isinstance(pc.get("sheet"), dict) else {}
+            self.game_state.protagonist = CharacterState(
+                id="protagonist",
+                name=self.protagonist_name,
+                sheet=pc_sheet,
+                heroic_inspiration=bool(sheet_block.get("heroic_inspiration", False)),
+                dreg_stage=int(pc.get("dreg_stage", 0) or 0),
             )
+        elif self.game_state.protagonist.sheet is None:
+            pc_sheet = build_character_sheet(pc, fallback_name=self.protagonist_name)
+            self.game_state.protagonist.sheet = pc_sheet
+            if self.game_state.protagonist.current_hp is None:
+                self.game_state.protagonist.current_hp = pc_sheet.max_hp
+            if self.game_state.protagonist.hit_dice_remaining is None:
+                self.game_state.protagonist.hit_dice_remaining = pc_sheet.level
+
+        for character_id, profile in self.character_profiles.items():
+            comp_sheet = build_character_sheet(
+                profile, fallback_name=str(profile.get("name", character_id))
+            )
+            existing = self.game_state.characters.get(character_id)
+            if existing is None:
+                self.game_state.characters[character_id] = CharacterState(
+                    id=character_id,
+                    name=str(profile.get("name", character_id)),
+                    sheet=comp_sheet,
+                )
+            elif existing.sheet is None:
+                existing.sheet = comp_sheet
+                if existing.current_hp is None:
+                    existing.current_hp = comp_sheet.max_hp
+                if existing.hit_dice_remaining is None:
+                    existing.hit_dice_remaining = comp_sheet.level
 
         self.knowledge_ready = False
         try:
@@ -109,12 +139,21 @@ class TTRPGFlow:
                 print(f"[knowledge] retrieval disabled ({exc})")
 
     def _new_game_state(self) -> GameState:
-        opening = load_campaign_frame().get("opening") or {}
+        frame = load_campaign_frame()
+        opening = frame.get("opening") or {}
         location = str(opening.get("location") or "").strip() or "Gloamvere City"
+        clocks: dict[str, dict[str, int]] = {}
+        for entry in frame.get("clocks") or []:
+            if isinstance(entry, dict) and entry.get("name"):
+                clocks[str(entry["name"])] = {
+                    "filled": 0,
+                    "segments": max(1, int(entry.get("segments", 4))),
+                }
         return GameState(
             campaign_premise="",
             location=location,
             scene_type="opening",
+            clocks=clocks,
         )
 
     @staticmethod
@@ -124,7 +163,7 @@ class TTRPGFlow:
         except (TypeError, ValueError):
             return 4000
 
-    def _common_vars(self, *, player_input: str = "") -> dict[str, Any]:
+    def _common_vars(self, *, player_input: str = "", roll_resolution: str = "") -> dict[str, Any]:
         gs = self.game_state
         return {
             "campaign_premise": gs.campaign_premise or load_premise(),
@@ -139,6 +178,7 @@ class TTRPGFlow:
             "campaign_notes": self._grounding_lore(player_input=player_input),
             "session_recap": load_latest_session_recap(),
             "combat_state": "",
+            "roll_resolution": roll_resolution,
             "party_members": ", ".join(
                 c.name for c in self.game_state.characters.values()
             ),
@@ -245,9 +285,18 @@ class TTRPGFlow:
         ]
         return selection
 
-    def kickoff(self, *, player_input: str = "", on_segment: Any = None) -> Any:
+    def kickoff(
+        self,
+        *,
+        player_input: str = "",
+        on_segment: Any = None,
+        roll_resolution: str = "",
+        force_gm_frame: bool = False,
+    ) -> Any:
         beat_start = time.perf_counter()
-        common_vars = self._common_vars(player_input=player_input)
+        common_vars = self._common_vars(
+            player_input=player_input, roll_resolution=roll_resolution
+        )
 
         companion_prompt_vars = build_all_character_prompt_vars(
             character_profiles=self.character_profiles,
@@ -257,14 +306,14 @@ class TTRPGFlow:
 
         moderator_start = time.perf_counter()
         selection = self._select_speakers(common_vars)
+        if force_gm_frame or roll_resolution:
+            selection.gm_should_frame_first = True
         moderator_secs = time.perf_counter() - moderator_start
 
         # CrewAI ReAct tools stall small/medium models; only attach tools on large tier.
         gm_tools: list[Any] = []
-        if self.tier in (None, "large"):
-            gm_tools.append(roll_dice)
-            if self.knowledge_ready:
-                gm_tools.append(search_world_knowledge)
+        if self.tier in (None, "large") and self.knowledge_ready:
+            gm_tools.append(search_world_knowledge)
 
         gm_agent = build_agent(
             "gm",
@@ -331,6 +380,7 @@ class TTRPGFlow:
             gm_should_frame_first=selection.gm_should_frame_first,
             beat_intent=beat_intent,
             stance_hints=stance_hints,
+            roll_resolution=roll_resolution,
             on_segment=on_segment,
         )
         beat_secs = time.perf_counter() - beat_call_start
@@ -342,9 +392,12 @@ class TTRPGFlow:
         tagged_location = self._advance_scene(result)
 
         tracker_start = time.perf_counter()
-        result.suggested_actions = self._track_scene(
-            str(result), player_input, tagged_location=tagged_location
-        )
+        if result.roll_request is None:
+            result.suggested_actions = self._track_scene(
+                str(result), player_input, tagged_location=tagged_location
+            )
+        else:
+            result.suggested_actions = []
         tracker_secs = time.perf_counter() - tracker_start
 
         n_speakers = len(selection.selected_speakers)

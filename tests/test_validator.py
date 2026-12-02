@@ -3,6 +3,7 @@
 from ttrpg_crew.game.validator import (
     audit_companion,
     audit_gm,
+    extract_roll_tag,
     extract_scene_tags,
     strip_speaker_label,
 )
@@ -98,3 +99,39 @@ def test_extract_scene_tags_strips_tags_and_tracks_location_and_combat():
 
     _, _, combat_order = extract_scene_tags("[COMBAT: guard] Quick scuffle. [COMBAT_END]")
     assert combat_order == "end"
+
+
+def test_extract_roll_tag_strips_and_parses():
+    cleaned, req = extract_roll_tag(
+        "The lantern beam sweeps the arch. [ROLL: skill=Stealth dc=14]"
+    )
+    assert cleaned == "The lantern beam sweeps the arch."
+    assert req is not None
+    assert req.kind == "skill"
+    assert req.target == "stealth"
+    assert req.dc == 14
+
+    cleaned_bad, req_bad = extract_roll_tag("Rain falls. [ROLL: invalid stuff]")
+    assert cleaned_bad == "Rain falls."
+    assert req_bad is None
+
+
+def test_audit_gm_flags_fabricated_rolls_and_allows_roll_tags():
+    assert "gm_fabricated_roll" in _rules(
+        audit_gm("You roll a 17 and slip past the guard. What do you do?")
+    )
+    assert "gm_fabricated_roll" in _rules(
+        audit_gm("The blow lands: 14 + 3 = 17, you take 6 damage. What do you do?")
+    )
+    assert "gm_fabricated_roll" in _rules(
+        audit_gm("Roll 1d20+4 to keep your footing. What do you do?")
+    )
+    assert "gm_fabricated_roll" in _rules(
+        audit_gm("A natural 20 splits the lock wide open. What do you do?")
+    )
+
+    # Valid [ROLL: ...] tags are stripped before auditing and satisfy the turn handoff.
+    tagged = "The watchman's lantern sweeps the alley. [ROLL: skill=Stealth dc=14]"
+    rules = _rules(audit_gm(tagged))
+    assert "gm_fabricated_roll" not in rules
+    assert "missing_prompt" not in rules

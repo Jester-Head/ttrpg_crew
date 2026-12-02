@@ -1,0 +1,582 @@
+"""Player slash commands (/roll, /status, /sheet, /rest) and roll-pause prompt loop."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import random
+import re
+from typing import Any, Callable
+
+from ttrpg_crew.game.dnd_resolver import (
+    CheckResult,
+    parse_dice,
+    reroll_check_with_inspiration,
+    resolve_ability_check,
+    resolve_long_rest,
+    resolve_saving_throw,
+    resolve_short_rest,
+    resolve_skill_check,
+    roll_d20,
+)
+from ttrpg_crew.game.dnd_sheet import (
+    ABILITIES,
+    CharacterSheet,
+    normalize_ability,
+    normalize_skill,
+)
+from ttrpg_crew.game.roll_request import (
+    RollRequest,
+    format_roll_resolution_for_gm,
+    resolve_roll_request,
+)
+from ttrpg_crew.game.state import CharacterState, GameState
+
+_DC_ARG_RE = re.compile(r"\bdc\s*[:=]?\s*(\d+)\b", re.I)
+_DREG_LABELS = {1: "Fraying", 2: "Eroding", 3: "Calcined"}
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    text: str
+    log_records: tuple[dict[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
+class RollPauseOutcome:
+    status: str  # "resolved" | "cancelled"
+    result: CheckResult | None = None
+    helped_by: str = ""
+    used_inspiration: bool = False
+    gm_resolution: str = ""
+    replacement_input: str = ""
+
+
+def _fmt_mod(value: int) -> str:
+    return f"+{value}" if value >= 0 else str(value)
+
+
+def _format_character_status(char: CharacterState, *, tag: str = "") -> str:
+    label = f"{char.name} ({tag})" if tag else char.name
+    sheet = char.sheet
+    if sheet is None:
+        parts = [label]
+        if char.conditions:
+            parts.append(f"Conditions: {', '.join(char.conditions)}")
+        return " | ".join(parts)
+
+    hp = char.current_hp if char.current_hp is not None else sheet.max_hp
+    hp_str = f"HP {hp}/{sheet.max_hp}"
+    if char.temp_hp > 0:
+        hp_str += f" (+{char.temp_hp} temp)"
+    parts = [f"{label} — {sheet.class_name or 'Adventurer'} {sheet.level}", hp_str, f"AC {sheet.ac}"]
+
+    if char.hit_dice_remaining is not None:
+        parts.append(f"HD {char.hit_dice_remaining}/{sheet.level}d{sheet.hit_die}")
+
+    avail = char.available_spell_slots()
+    if avail:
+        slot_str = ", ".join(
+            f"L{lvl}:{avail[lvl]}/{sheet.spell_slots[lvl]}" for lvl in sorted(avail)
+        )
+        parts.append(f"Slots [{slot_str}]")
+
+    if char.heroic_inspiration:
+        parts.append("Inspiration")
+    if char.exhaustion > 0:
+        parts.append(f"Exhaustion {char.exhaustion}")
+    if char.dreg_stage > 0:
+        parts.append(f"Dreg: {_DREG_LABELS.get(char.dreg_stage, str(char.dreg_stage))}")
+    if char.dead:
+        parts.append("DEAD")
+    elif hp == 0:
+        if char.stable:
+            parts.append("Stable (0 HP)")
+        else:
+            parts.append(f"Death Saves {char.death_save_successes}S/{char.death_save_failures}F")
+    if char.conditions:
+        parts.append(f"Conditions: {', '.join(char.conditions)}")
+    return " | ".join(parts)
+
+
+def format_status(game_state: GameState) -> str:
+    """Format a compact HUD for protagonist, companions, and active clocks."""
+    lines = [f"Location: {game_state.location} ({game_state.scene_type})"]
+    if game_state.protagonist is not None:
+        lines.append(_format_character_status(game_state.protagonist, tag="You"))
+    for char in game_state.characters.values():
+        lines.append(_format_character_status(char))
+    if game_state.clocks:
+        clock_parts = [
+            f"{name} [{info.get('filled', 0)}/{info.get('segments', 4)}]"
+            for name, info in game_state.clocks.items()
+        ]
+        lines.append("Clocks: " + ", ".join(clock_parts))
+    return "\n".join(lines)
+
+
+def _find_character(game_state: GameState, query: str) -> CharacterState | None:
+    cleaned = query.strip().casefold()
+    if not cleaned:
+        return game_state.protagonist
+    candidates: list[tuple[str, CharacterState]] = []
+    if game_state.protagonist is not None:
+        candidates.append(("protagonist", game_state.protagonist))
+    for cid, char in game_state.characters.items():
+        candidates.append((cid, char))
+
+    for cid, char in candidates:
+        if cleaned in (cid.casefold(), char.id.casefold(), char.name.casefold()):
+            return char
+    for _, char in candidates:
+        first = char.name.split()[0].casefold() if char.name.split() else ""
+        if first and cleaned == first:
+            return char
+    return None
+
+
+def format_sheet(char: CharacterState) -> str:
+    """Format a character's full D&D 5e sheet."""
+    sheet = char.sheet
+    if sheet is None:
+        return f"{char.name}: no D&D 5e sheet loaded."
+
+    hp = char.current_hp if char.current_hp is not None else sheet.max_hp
+    lines = [
+        f"{char.name} — Level {sheet.level} {sheet.class_name or 'Adventurer'}",
+        f"HP: {hp}/{sheet.max_hp} (temp {char.temp_hp}) | AC: {sheet.ac} | Speed: {sheet.speed} ft | PB: {_fmt_mod(sheet.proficiency_bonus)}",
+    ]
+
+    ability_parts = [
+        f"{ab.upper()} {sheet.ability_scores[ab]} ({_fmt_mod(sheet.ability_mod(ab))})"
+        for ab in ABILITIES
+    ]
+    lines.append("Abilities: " + "  ".join(ability_parts))
+
+    save_parts = [
+        f"{ab.upper()} {_fmt_mod(sheet.save_modifier(ab))}{'*' if ab in sheet.save_proficiencies else ''}"
+        for ab in ABILITIES
+    ]
+    lines.append("Saves: " + "  ".join(save_parts))
+
+    proficient_skills = sorted(set(sheet.skill_proficiencies) | set(sheet.skill_expertise))
+    if proficient_skills:
+        skill_parts = []
+        for sk in proficient_skills:
+            marker = "**" if sk in sheet.skill_expertise else "*"
+            skill_parts.append(
+                f"{sk.replace('_', ' ').title()} {_fmt_mod(sheet.skill_modifier(sk))}{marker}"
+            )
+        lines.append("Proficient Skills: " + ", ".join(skill_parts))
+
+    if sheet.attacks:
+        atk_parts = []
+        for atk in sheet.attacks:
+            atk_bonus = _fmt_mod(sheet.attack_bonus(atk))
+            dmg_bonus = sheet.damage_bonus(atk)
+            dmg_str = atk.damage_dice + (f"{dmg_bonus:+d}" if dmg_bonus else "")
+            dtype = f" {atk.damage_type}" if atk.damage_type else ""
+            atk_parts.append(f"{atk.name} ({atk_bonus} to hit, {dmg_str}{dtype}, {atk.range_band})")
+        lines.append("Attacks: " + "; ".join(atk_parts))
+
+    if sheet.spell_slots:
+        avail = char.available_spell_slots()
+        slot_str = ", ".join(
+            f"L{lvl}: {avail[lvl]}/{sheet.spell_slots[lvl]}" for lvl in sorted(sheet.spell_slots)
+        )
+        kind = "Pact Magic" if sheet.pact_magic else "Spell Slots"
+        lines.append(f"{kind}: {slot_str}")
+
+    return "\n".join(lines)
+
+
+def _handle_roll_command(
+    arg: str,
+    game_state: GameState,
+    *,
+    rng: random.Random | None = None,
+) -> CommandResult:
+    raw = arg.strip()
+    if not raw:
+        return CommandResult("Usage: /roll <dice | skill | ability [save] [dc N] [adv|dis]>")
+
+    gen = rng if rng is not None else random.Random()
+
+    # 1. Plain dice expression (e.g. "1d20+3", "2d6").
+    try:
+        count, sides, bonus = parse_dice(raw)
+    except ValueError:
+        count = 0
+    if count > 0:
+        rolls = [gen.randint(1, sides) for _ in range(count)]
+        total = sum(rolls) + bonus
+        bonus_str = f" + {bonus}" if bonus > 0 else (f" - {abs(bonus)}" if bonus < 0 else "")
+        text = f"[Roll] {raw}: {rolls}{bonus_str} = {total}"
+        return CommandResult(
+            text=text,
+            log_records=(
+                {
+                    "source": "slash_roll",
+                    "kind": "dice",
+                    "expression": raw,
+                    "rolls": rolls,
+                    "bonus": bonus,
+                    "total": total,
+                },
+            ),
+        )
+
+    protagonist = game_state.protagonist
+    sheet: CharacterSheet | None = protagonist.sheet if protagonist is not None else None
+    if sheet is None:
+        return CommandResult("No character sheet loaded for skill/ability rolls; try /roll 1d20.")
+
+    dc_match = _DC_ARG_RE.search(raw)
+    dc = max(1, min(40, int(dc_match.group(1)))) if dc_match else None
+    lower = raw.lower()
+    dis = bool(re.search(r"\b(?:disadvantage|disadv|dis)\b", lower))
+    adv = bool(re.search(r"\b(?:advantage|adv)\b", lower))
+    is_save = bool(re.search(r"\b(?:saving\s+throw|save)\b", lower))
+
+    cleaned = _DC_ARG_RE.sub(" ", raw)
+    cleaned = re.sub(
+        r"\b(?:saving\s+throw|save|check|advantage|disadvantage|adv|disadv|dis)\b",
+        " ",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = " ".join(cleaned.split())
+    if not cleaned:
+        return CommandResult("Could not parse roll target. Example: /roll stealth or /roll dex save")
+
+    kind = ""
+    target = ""
+    if is_save:
+        try:
+            kind, target = "save", normalize_ability(cleaned)
+        except ValueError:
+            return CommandResult(f"Unknown saving throw ability: {cleaned!r}")
+    else:
+        try:
+            kind, target = "skill", normalize_skill(cleaned)
+        except ValueError:
+            try:
+                kind, target = "ability", normalize_ability(cleaned)
+            except ValueError:
+                return CommandResult(f"Unknown dice expression, skill, or ability: {raw!r}")
+
+    exhaustion = protagonist.exhaustion if protagonist is not None else 0
+
+    if dc is not None:
+        if kind == "skill":
+            res = resolve_skill_check(
+                sheet, target, dc, advantage=adv, disadvantage=dis, exhaustion=exhaustion, rng=gen
+            )
+        elif kind == "save":
+            res = resolve_saving_throw(
+                sheet, target, dc, advantage=adv, disadvantage=dis, exhaustion=exhaustion, rng=gen
+            )
+        else:
+            res = resolve_ability_check(
+                sheet, target, dc, advantage=adv, disadvantage=dis, exhaustion=exhaustion, rng=gen
+            )
+        return CommandResult(
+            text=res.format_receipt(),
+            log_records=({"source": "slash_roll", "actor": protagonist.name, **res.to_dict()},),
+        )
+
+    # Open roll (no DC): roll d20 + modifier + exhaustion penalty.
+    die, dice = roll_d20(advantage=adv, disadvantage=dis, rng=gen)
+    if kind == "skill":
+        mod = sheet.skill_modifier(target)
+        label = target.replace("_", " ").title()
+    elif kind == "save":
+        mod = sheet.save_modifier(target)
+        label = f"{target.upper()} save"
+    else:
+        mod = sheet.ability_mod(target)
+        label = f"{target.upper()} check"
+    exh_pen = -2 * max(0, exhaustion)
+    total = die + mod + exh_pen
+    if len(dice) == 2:
+        mode = "adv" if adv and not dis else "dis"
+        die_str = f"d20({dice[0]},{dice[1]} {mode}->{die})"
+    else:
+        die_str = f"d20({die})"
+    mod_str = f"+ {mod}" if mod >= 0 else f"- {abs(mod)}"
+    exh_str = f" - {abs(exh_pen)} (exhaustion)" if exh_pen else ""
+    text = f"[Roll] {label}: {die_str} {mod_str}{exh_str} = {total}"
+    return CommandResult(
+        text=text,
+        log_records=(
+            {
+                "source": "slash_roll",
+                "actor": protagonist.name,
+                "kind": kind,
+                "label": label,
+                "die": die,
+                "dice": list(dice),
+                "modifier": mod,
+                "exhaustion_penalty": exh_pen,
+                "total": total,
+            },
+        ),
+    )
+
+
+def _handle_rest_command(
+    arg: str,
+    game_state: GameState,
+    *,
+    rng: random.Random | None = None,
+) -> CommandResult:
+    tokens = arg.strip().lower().split()
+    if not tokens or tokens[0] not in ("short", "long"):
+        return CommandResult("Usage: /rest short [hit_dice]  or  /rest long")
+
+    rest_kind = tokens[0]
+    dice_to_spend = 1
+    if rest_kind == "short" and len(tokens) > 1:
+        try:
+            dice_to_spend = max(0, int(tokens[1]))
+        except ValueError:
+            return CommandResult("Usage: /rest short [hit_dice]  (hit_dice must be a number)")
+
+    party: list[CharacterState] = []
+    if game_state.protagonist is not None:
+        party.append(game_state.protagonist)
+    party.extend(game_state.characters.values())
+
+    gen = rng if rng is not None else random.Random()
+    lines: list[str] = []
+    records: list[dict[str, Any]] = []
+
+    for char in party:
+        sheet = char.sheet
+        if sheet is None:
+            continue
+        cur_hp = char.current_hp if char.current_hp is not None else sheet.max_hp
+        hd_rem = char.hit_dice_remaining if char.hit_dice_remaining is not None else sheet.level
+        if rest_kind == "short":
+            res = resolve_short_rest(
+                sheet,
+                current_hp=cur_hp,
+                hit_dice_remaining=hd_rem,
+                dice_to_spend=dice_to_spend,
+                used_spell_slots=char.used_spell_slots,
+                rng=gen,
+            )
+            char.apply_short_rest(res)
+            parts = [f"+{res.hp_restored} HP ({res.dice_spent} HD spent)"]
+            if res.slots_restored:
+                parts.append(f"restored Pact slots {res.slots_restored}")
+            lines.append(f"{char.name}: {', '.join(parts)} -> {char.current_hp}/{sheet.max_hp} HP")
+            records.append(
+                {
+                    "source": "slash_rest",
+                    "kind": "short_rest",
+                    "actor": char.name,
+                    "dice_spent": res.dice_spent,
+                    "rolls": list(res.rolls),
+                    "hp_restored": res.hp_restored,
+                    "slots_restored": {str(k): v for k, v in res.slots_restored.items()},
+                }
+            )
+        else:
+            res = resolve_long_rest(
+                sheet,
+                current_hp=cur_hp,
+                hit_dice_remaining=hd_rem,
+                used_spell_slots=char.used_spell_slots,
+                exhaustion=char.exhaustion,
+            )
+            char.apply_long_rest(res)
+            parts = [f"+{res.hp_restored} HP", f"+{res.hit_dice_restored} HD"]
+            if res.slots_restored:
+                parts.append("spell slots restored")
+            if res.exhaustion_removed:
+                parts.append("-1 Exhaustion")
+            lines.append(f"{char.name}: {', '.join(parts)} -> {char.current_hp}/{sheet.max_hp} HP")
+            records.append(
+                {
+                    "source": "slash_rest",
+                    "kind": "long_rest",
+                    "actor": char.name,
+                    "hp_restored": res.hp_restored,
+                    "hit_dice_restored": res.hit_dice_restored,
+                    "slots_restored": {str(k): v for k, v in res.slots_restored.items()},
+                    "exhaustion_removed": res.exhaustion_removed,
+                }
+            )
+
+    header = "Short Rest:" if rest_kind == "short" else "Long Rest:"
+    body = "\n".join(f"  {line}" for line in lines) if lines else "  No sheets loaded."
+    return CommandResult(text=f"{header}\n{body}", log_records=tuple(records))
+
+
+_HELP_TEXT = (
+    "Commands:\n"
+    "  /status                 Show party HP, AC, conditions, slots, and clocks\n"
+    "  /sheet [name]           Show full D&D 5e sheet (protagonist or companion)\n"
+    "  /roll <expr|skill|save> Roll dice, skill, ability, or save (e.g. /roll stealth dc 14 adv)\n"
+    "  /rest short [hd]        Take a Short Rest (spend Hit Dice, recover Pact Magic)\n"
+    "  /rest long              Take a Long Rest (restore HP, Hit Dice, spell slots, -1 Exhaustion)\n"
+    "  /help                   Show this list"
+)
+
+
+def handle_slash_command(
+    raw: str,
+    game_state: GameState,
+    *,
+    rng: random.Random | None = None,
+) -> CommandResult | None:
+    """Execute a slash command, or return None if raw is not a slash command."""
+    stripped = raw.strip()
+    if not stripped.startswith("/"):
+        return None
+    parts = stripped.split(None, 1)
+    cmd = parts[0].lower()
+    arg = parts[1] if len(parts) > 1 else ""
+
+    if cmd in ("/help", "/?"):
+        return CommandResult(_HELP_TEXT)
+    if cmd == "/status":
+        return CommandResult(format_status(game_state))
+    if cmd == "/sheet":
+        target = _find_character(game_state, arg)
+        if target is None:
+            return CommandResult(f"No party member matches {arg!r}.")
+        return CommandResult(format_sheet(target))
+    if cmd == "/roll":
+        return _handle_roll_command(arg, game_state, rng=rng)
+    if cmd == "/rest":
+        return _handle_rest_command(arg, game_state, rng=rng)
+    return CommandResult(f"Unknown command {cmd!r}. Type /help for available commands.")
+
+
+def run_roll_pause(
+    request: RollRequest,
+    game_state: GameState,
+    *,
+    input_fn: Callable[[str], str] = input,
+    print_fn: Callable[[str], None] = print,
+    rng: random.Random | None = None,
+    on_log: Callable[[dict[str, Any]], None] | None = None,
+) -> RollPauseOutcome:
+    """Pause for player confirmation before resolving a GM-requested roll.
+
+    Supports rolling directly, asking an active companion for Help (Advantage),
+    spending SRD 5.2.1 Heroic Inspiration to reroll after seeing the roll, or
+    backing off with a replacement action.
+    """
+    protagonist = game_state.protagonist
+    sheet = protagonist.sheet if protagonist is not None else None
+    if sheet is None:
+        return RollPauseOutcome(status="cancelled")
+
+    helpers = [c for c in game_state.characters.values() if not c.dead]
+    gen = rng if rng is not None else random.Random()
+
+    while True:
+        print_fn(f"\n[Roll Requested] {request.format_prompt()}")
+        print_fn(f"  1. Roll {request.label} (DC {request.dc})")
+        opt = 2
+        helper_options: dict[int, CharacterState] = {}
+        for comp in helpers:
+            print_fn(f"  {opt}. Ask {comp.name} for Help (Advantage)")
+            helper_options[opt] = comp
+            opt += 1
+        back_opt = opt
+        print_fn(f"  {back_opt}. Back off / try something else")
+
+        try:
+            choice = input_fn("\n[roll]> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return RollPauseOutcome(status="cancelled")
+
+        if choice.startswith("/"):
+            cmd_res = handle_slash_command(choice, game_state, rng=gen)
+            if cmd_res is not None:
+                print_fn("\n" + cmd_res.text)
+                if on_log is not None:
+                    for rec in cmd_res.log_records:
+                        on_log(rec)
+            continue
+
+        lower = choice.lower()
+        helped_by = ""
+        do_roll = False
+
+        if choice == "" or choice == "1" or lower in ("roll", "r", "yes", "y"):
+            do_roll = True
+        elif choice.isdigit() and int(choice) in helper_options:
+            helped_by = helper_options[int(choice)].name
+            do_roll = True
+        elif choice == str(back_opt) or lower in ("back", "back off", "cancel", "no", "n"):
+            return RollPauseOutcome(status="cancelled")
+        elif lower.startswith("help"):
+            query = choice[4:].strip().casefold()
+            matched = next(
+                (
+                    c
+                    for c in helpers
+                    if not query
+                    or query in (c.id.casefold(), c.name.casefold(), c.name.split()[0].casefold())
+                ),
+                None,
+            )
+            if matched is not None:
+                helped_by = matched.name
+                do_roll = True
+            else:
+                print_fn(f"No active companion matches {choice[4:].strip()!r}.")
+                continue
+        else:
+            # Free-form alternative action cancels the pending roll.
+            return RollPauseOutcome(status="cancelled", replacement_input=choice)
+
+        if do_roll:
+            result = resolve_roll_request(
+                request,
+                sheet,
+                state=protagonist,
+                advantage=bool(helped_by),
+                rng=gen,
+            )
+            print_fn("\n" + result.format_receipt())
+
+            used_inspiration = False
+            if protagonist is not None and protagonist.heroic_inspiration:
+                try:
+                    ans = input_fn(
+                        "Heroic Inspiration available — reroll d20? (y/N, must use new roll): "
+                    ).strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    ans = ""
+                if ans in ("y", "yes"):
+                    protagonist.heroic_inspiration = False
+                    used_inspiration = True
+                    result = reroll_check_with_inspiration(result, rng=gen)
+                    print_fn(result.format_receipt())
+
+            if on_log is not None:
+                on_log(
+                    {
+                        "source": "roll_pause",
+                        "actor": protagonist.name if protagonist is not None else sheet.name,
+                        "request": request.to_dict(),
+                        "helped_by": helped_by,
+                        "used_inspiration": used_inspiration,
+                        **result.to_dict(),
+                    }
+                )
+
+            return RollPauseOutcome(
+                status="resolved",
+                result=result,
+                helped_by=helped_by,
+                used_inspiration=used_inspiration,
+                gm_resolution=format_roll_resolution_for_gm(
+                    request, result, helped_by=helped_by
+                ),
+            )

@@ -125,6 +125,26 @@ def test_build_segment_strips_gm_tags_and_ignores_companion_tags():
     assert comp_seg.text == "'Behind you!'"
 
 
+def test_build_segment_extracts_and_strips_roll_tag():
+    runner = beat_runner.PromptBackedBeatRunner(
+        gm_agent=_StubAgent(),
+        companion_agents={},
+        companion_prompt_vars=_prompt_vars(),
+    )
+    beat = Beat()
+    gm_seg = runner._build_segment(
+        "GM",
+        "The iron latch screeches if you rush. [ROLL: skill=Sleight of Hand dc=15]",
+        beat,
+    )
+    assert gm_seg is not None
+    assert gm_seg.text == "The iron latch screeches if you rush."
+    assert beat.roll_request is not None
+    assert beat.roll_request.target == "sleight_of_hand"
+    assert beat.roll_request.dc == 15
+    assert "[ROLL:" not in str(beat)
+
+
 def test_character_prompt_vars_exclude_self_from_party_members():
     profiles = {
         "ally_a": {"name": "Alice Mercer"},

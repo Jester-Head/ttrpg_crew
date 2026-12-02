@@ -14,6 +14,7 @@ from ttrpg_crew.game.validator import (
     audit,
     duplicate_companion_line,
     extract_closing_prompt,
+    extract_roll_tag,
     extract_scene_tags,
     normalize_rewrite,
     strip_companion_prompt,
@@ -72,6 +73,7 @@ class PromptBackedBeatRunner:
         gm_should_frame_first: bool = True,
         beat_intent: BeatIntent | None = None,
         stance_hints: dict[str, str] | None = None,
+        roll_resolution: str = "",
         on_segment: Callable[[BeatSegment], None] | None = None,
     ) -> Beat:
         stance_hints = stance_hints or {}
@@ -114,6 +116,7 @@ class PromptBackedBeatRunner:
             "selected_speakers": selected_speakers,
             "companions_speaking": companions_speaking,
             "gm_intent": gm_intent,
+            "roll_resolution": roll_resolution,
         }
 
         if gm_should_frame_first:
@@ -325,6 +328,9 @@ class PromptBackedBeatRunner:
                 beat.location_tag = location_tag
             if combat_tag:
                 beat.combat_tag = combat_tag
+            text, roll_request = extract_roll_tag(text)
+            if roll_request is not None:
+                beat.roll_request = roll_request
             text, prompt = extract_closing_prompt(text)
             if prompt:
                 beat.closing_prompt = prompt
