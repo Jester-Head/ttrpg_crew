@@ -3,6 +3,7 @@
 from ttrpg_crew.game.validator import (
     audit_companion,
     audit_gm,
+    extract_combat_spec,
     extract_roll_tag,
     extract_scene_tags,
     strip_speaker_label,
@@ -99,6 +100,8 @@ def test_extract_scene_tags_strips_tags_and_tracks_location_and_combat():
 
     _, _, combat_order = extract_scene_tags("[COMBAT: guard] Quick scuffle. [COMBAT_END]")
     assert combat_order == "end"
+    assert extract_combat_spec("[COMBAT: bandit x2] Steel flashes.") == "bandit x2"
+    assert extract_combat_spec("[COMBAT: guard] Quick scuffle. [COMBAT_END]") is None
 
 
 def test_extract_roll_tag_strips_and_parses():

@@ -190,6 +190,21 @@ def load_campaign_cast() -> list[dict[str, Any]]:
     return [m for m in cast if isinstance(m, dict)] if isinstance(cast, list) else []
 
 
+def load_adversaries() -> dict[str, dict[str, Any]]:
+    import yaml
+
+    path = _knowledge_dir() / "campaign" / "adversaries.yaml"
+    if not path.is_file():
+        return {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    adversaries = data.get("adversaries") if isinstance(data, dict) else None
+    return (
+        {str(k): v for k, v in adversaries.items() if isinstance(v, dict)}
+        if isinstance(adversaries, dict)
+        else {}
+    )
+
+
 def format_cast(cast: list[dict[str, Any]]) -> str:
     """Format recurring NPC entries as one-line summaries for the GM prompt."""
     def _flat(value: Any) -> str:

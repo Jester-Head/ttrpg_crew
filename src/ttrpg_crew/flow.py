@@ -13,9 +13,10 @@ from pydantic import ValidationError
 from ttrpg_crew import session_log
 from ttrpg_crew.config_loader import config_section
 from ttrpg_crew.game.beat import Beat
+from ttrpg_crew.game.combat import format_combat_hud, start_combat
 from ttrpg_crew.game.dnd_sheet import build_character_sheet
 from ttrpg_crew.game.intent import classify_intent
-from ttrpg_crew.game.validator import extract_scene_tags
+from ttrpg_crew.game.validator import extract_combat_spec, extract_scene_tags
 from ttrpg_crew.game.scene_tracker import (
     SCENE_UPDATE_SCHEMA,
     apply_scene_update,
@@ -44,6 +45,7 @@ from ttrpg_crew.services.knowledge import (
     ensure_indexed,
     format_cast,
     format_protagonist,
+    load_adversaries,
     load_campaign_cast,
     load_campaign_frame,
     load_latest_session_recap,
@@ -163,8 +165,13 @@ class TTRPGFlow:
         except (TypeError, ValueError):
             return 4000
 
-    def _common_vars(self, *, player_input: str = "", roll_resolution: str = "") -> dict[str, Any]:
+    def _common_vars(
+        self, *, player_input: str = "", roll_resolution: str = "", combat_state: str = ""
+    ) -> dict[str, Any]:
         gs = self.game_state
+        effective_combat = combat_state
+        if not effective_combat and gs.combat is not None and gs.combat.active:
+            effective_combat = format_combat_hud(gs.combat, gs)
         return {
             "campaign_premise": gs.campaign_premise or load_premise(),
             "protagonist": self.protagonist,
@@ -177,7 +184,7 @@ class TTRPGFlow:
             "player_input": player_input,
             "campaign_notes": self._grounding_lore(player_input=player_input),
             "session_recap": load_latest_session_recap(),
-            "combat_state": "",
+            "combat_state": effective_combat,
             "roll_resolution": roll_resolution,
             "party_members": ", ".join(
                 c.name for c in self.game_state.characters.values()
@@ -291,11 +298,14 @@ class TTRPGFlow:
         player_input: str = "",
         on_segment: Any = None,
         roll_resolution: str = "",
+        combat_state: str = "",
         force_gm_frame: bool = False,
     ) -> Any:
         beat_start = time.perf_counter()
         common_vars = self._common_vars(
-            player_input=player_input, roll_resolution=roll_resolution
+            player_input=player_input,
+            roll_resolution=roll_resolution,
+            combat_state=combat_state,
         )
 
         companion_prompt_vars = build_all_character_prompt_vars(
@@ -392,7 +402,8 @@ class TTRPGFlow:
         tagged_location = self._advance_scene(result)
 
         tracker_start = time.perf_counter()
-        if result.roll_request is None:
+        in_active_combat = self.game_state.combat is not None and self.game_state.combat.active
+        if result.roll_request is None and not in_active_combat:
             result.suggested_actions = self._track_scene(
                 str(result), player_input, tagged_location=tagged_location
             )
@@ -416,19 +427,30 @@ class TTRPGFlow:
         return result
 
     def _advance_scene(self, beat: Beat | str) -> bool:
-        """Update location and scene_type from GM tags; returns True if location was tagged."""
+        """Update location, scene_type, and active combat encounter from GM tags."""
         if isinstance(beat, Beat):
             location = beat.location_tag
             combat_event = beat.combat_tag
+            combat_spec = beat.combat_adversary
         else:
+            combat_spec = extract_combat_spec(beat)
             _, location, combat_event = extract_scene_tags(beat)
 
         if location:
             self.game_state.location = location
         if combat_event == "start":
             self.game_state.scene_type = "combat"
+            if self.game_state.combat is None or not self.game_state.combat.active:
+                try:
+                    catalog = load_adversaries()
+                except Exception:
+                    catalog = {}
+                self.game_state.combat = start_combat(
+                    self.game_state, combat_spec, catalog
+                )
         elif combat_event == "end":
             self.game_state.scene_type = "narrative"
+            self.game_state.combat = None
         elif self.game_state.scene_type == "opening":
             self.game_state.scene_type = "narrative"
         return location is not None

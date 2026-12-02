@@ -117,6 +117,7 @@ def test_build_segment_strips_gm_tags_and_ignores_companion_tags():
     assert beat.closing_prompt == "What do you do?"
     assert beat.location_tag == "Salt Arch"
     assert beat.combat_tag == "start"
+    assert beat.combat_adversary == "guard"
     assert "[LOCATION:" not in str(beat)
     assert "[COMBAT:" not in str(beat)
 
@@ -174,9 +175,12 @@ def test_advance_scene_enters_and_exits_combat():
     assert flow._advance_scene(Beat(location_tag=None, combat_tag=None)) is False
     assert flow.game_state.scene_type == "narrative"
 
-    assert flow._advance_scene(Beat(location_tag="Cistern", combat_tag="start")) is True
+    assert flow._advance_scene(Beat(location_tag="Cistern", combat_tag="start", combat_adversary="bandit")) is True
     assert flow.game_state.location == "Cistern"
     assert flow.game_state.scene_type == "combat"
+    assert flow.game_state.combat is not None
+    assert flow.game_state.combat.active is True
 
     assert flow._advance_scene(Beat(location_tag=None, combat_tag="end")) is False
     assert flow.game_state.scene_type == "narrative"
+    assert flow.game_state.combat is None

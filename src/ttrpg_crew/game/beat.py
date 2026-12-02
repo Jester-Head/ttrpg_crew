@@ -31,6 +31,7 @@ class Beat:
     suggested_actions: list[str] = field(default_factory=list)
     location_tag: str | None = None
     combat_tag: str | None = None  # "start" | "end" | None
+    combat_adversary: str | None = None
     roll_request: RollRequest | None = None
 
     def __str__(self) -> str:

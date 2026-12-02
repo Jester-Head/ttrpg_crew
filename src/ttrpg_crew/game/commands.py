@@ -7,7 +7,19 @@ import random
 import re
 from typing import Any, Callable
 
+from ttrpg_crew.game.combat import (
+    CombatEncounter,
+    CombatEvent,
+    apply_costly_defeat,
+    check_combat_end,
+    format_combat_context_for_gm,
+    format_combat_hud,
+    legal_moves_for_combatant,
+    resolve_combat_move,
+)
+from ttrpg_crew.game.combat_ai import CompletionFn, advance_non_player_turns
 from ttrpg_crew.game.dnd_resolver import (
+    AttackResult,
     CheckResult,
     parse_dice,
     reroll_check_with_inspiration,
@@ -111,6 +123,9 @@ def format_status(game_state: GameState) -> str:
             for name, info in game_state.clocks.items()
         ]
         lines.append("Clocks: " + ", ".join(clock_parts))
+    if game_state.combat is not None and game_state.combat.active:
+        lines.append("")
+        lines.append(format_combat_hud(game_state.combat, game_state))
     return "\n".join(lines)
 
 
@@ -420,8 +435,33 @@ _HELP_TEXT = (
     "  /roll <expr|skill|save> Roll dice, skill, ability, or save (e.g. /roll stealth dc 14 adv)\n"
     "  /rest short [hd]        Take a Short Rest (spend Hit Dice, recover Pact Magic)\n"
     "  /rest long              Take a Long Rest (restore HP, Hit Dice, spell slots, -1 Exhaustion)\n"
+    "  /order [name] <order>   Set companion tactical orders during combat ('/order clear' to reset)\n"
     "  /help                   Show this list"
 )
+
+
+def _handle_order_command(arg: str, game_state: GameState) -> CommandResult:
+    combat = game_state.combat
+    if combat is None or not combat.active:
+        return CommandResult("Not currently in combat.")
+    raw = arg.strip()
+    if not raw:
+        if not combat.tactical_orders:
+            return CommandResult("No active tactical orders. Usage: /order [name] <instruction>")
+        lines = [f"  {k}: {v}" for k, v in combat.tactical_orders.items()]
+        return CommandResult("Current tactical orders:\n" + "\n".join(lines))
+    if raw.lower() == "clear":
+        combat.tactical_orders.clear()
+        return CommandResult("Cleared tactical orders.")
+
+    tokens = raw.split(None, 1)
+    if len(tokens) == 2:
+        matched = _find_character(game_state, tokens[0])
+        if matched is not None and matched.id in game_state.characters:
+            combat.tactical_orders[matched.id] = tokens[1].strip()
+            return CommandResult(f"Tactical order for {matched.name}: {tokens[1].strip()}")
+    combat.tactical_orders["party"] = raw
+    return CommandResult(f"Party tactical order: {raw}")
 
 
 def handle_slash_command(
@@ -451,6 +491,8 @@ def handle_slash_command(
         return _handle_roll_command(arg, game_state, rng=rng)
     if cmd == "/rest":
         return _handle_rest_command(arg, game_state, rng=rng)
+    if cmd == "/order":
+        return _handle_order_command(arg, game_state)
     return CommandResult(f"Unknown command {cmd!r}. Type /help for available commands.")
 
 
@@ -580,3 +622,195 @@ def run_roll_pause(
                     request, result, helped_by=helped_by
                 ),
             )
+
+
+@dataclass(frozen=True)
+class CombatTurnOutcome:
+    events: tuple[CombatEvent, ...] = ()
+    combat_context: str = ""
+    player_summary: str = ""
+    ended: bool = False
+    outcome: str = ""  # "" | "victory" | "fled" | "defeat"
+    quit_requested: bool = False
+
+
+def _emit_combat_event(
+    ev: CombatEvent,
+    *,
+    print_fn: Callable[[str], None],
+    on_log: Callable[[dict[str, Any]], None] | None,
+) -> None:
+    if ev.callout:
+        print_fn(f'{ev.actor_name}: "{ev.callout}"')
+    if ev.receipt:
+        print_fn(ev.receipt)
+    print_fn(f"  -> {ev.summary}")
+    if on_log is not None and ev.log_record:
+        on_log(ev.log_record)
+
+
+def run_combat_turn(
+    encounter: CombatEncounter,
+    game_state: GameState,
+    *,
+    character_profiles: dict[str, dict[str, Any]] | None = None,
+    llm: Any = None,
+    completion_fn: CompletionFn | None = None,
+    input_fn: Callable[[str], str] = input,
+    print_fn: Callable[[str], None] = print,
+    rng: random.Random | None = None,
+    on_log: Callable[[dict[str, Any]], None] | None = None,
+) -> CombatTurnOutcome:
+    """Run one player combat turn plus all subsequent non-player turns as one batch."""
+    gen = rng if rng is not None else random.Random()
+    events: list[CombatEvent] = []
+
+    def _record(ev: CombatEvent) -> None:
+        events.append(ev)
+        _emit_combat_event(ev, print_fn=print_fn, on_log=on_log)
+
+    # Resolve any non-player turns ahead of the player (e.g., enemies winning Round 1 initiative).
+    opening = advance_non_player_turns(
+        encounter,
+        game_state,
+        character_profiles=character_profiles,
+        llm=llm,
+        completion_fn=completion_fn,
+        rng=gen,
+        on_event=_record,
+    )
+    end_state = check_combat_end(encounter, game_state)
+    if end_state:
+        defeat_note = apply_costly_defeat(game_state) if end_state == "defeat" else ""
+        if defeat_note:
+            print_fn(f"\n[Costly Defeat] {defeat_note}")
+        return CombatTurnOutcome(
+            events=tuple(events),
+            combat_context=format_combat_context_for_gm(
+                encounter, game_state, events, defeat_note=defeat_note
+            ),
+            player_summary="; ".join(e.summary for e in opening) or f"Combat ended ({end_state}).",
+            ended=True,
+            outcome=end_state,
+        )
+
+    player = encounter.current_combatant()
+    if player is None or player.side != "player":
+        return CombatTurnOutcome(
+            events=tuple(events),
+            combat_context=format_combat_context_for_gm(encounter, game_state, events),
+            player_summary="Hold position.",
+            ended=not encounter.active,
+            outcome=encounter.outcome,
+        )
+
+    moves = legal_moves_for_combatant(encounter, player, game_state)
+    player_summary = ""
+
+    while True:
+        print_fn("\n" + format_combat_hud(encounter, game_state))
+        print_fn("\nYour turn — pick a number, '/order <text>', or describe a stunt:")
+        for idx, move in enumerate(moves, start=1):
+            print_fn(f"  {idx}. {move.label}")
+
+        try:
+            raw = input_fn("\n[combat]> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return CombatTurnOutcome(quit_requested=True)
+
+        if raw.lower() in ("quit", "exit", "q", ":q"):
+            return CombatTurnOutcome(quit_requested=True)
+
+        if raw.startswith("/"):
+            cmd_res = handle_slash_command(raw, game_state, rng=gen)
+            if cmd_res is not None:
+                print_fn("\n" + cmd_res.text)
+                if on_log is not None:
+                    for rec in cmd_res.log_records:
+                        on_log(rec)
+            continue
+
+        chosen = None
+        if raw.isdigit():
+            idx = int(raw)
+            if 1 <= idx <= len(moves):
+                chosen = moves[idx - 1]
+            else:
+                print_fn(f"Pick a number between 1 and {len(moves)}.")
+                continue
+        elif raw:
+            low = raw.lower()
+            if low in ("dodge", "defend"):
+                chosen = next((m for m in moves if m.kind == "dodge"), None)
+            elif low in ("flee", "run", "escape"):
+                chosen = next((m for m in moves if m.kind == "flee"), None)
+            elif low in ("closer", "advance", "charge", "move closer"):
+                chosen = next((m for m in moves if m.kind == "move_closer"), None)
+            elif low in ("back", "retreat", "fall back", "move back"):
+                chosen = next((m for m in moves if m.kind == "move_back"), None)
+
+        if chosen is not None:
+            def _ask_reroll(failed_atk: AttackResult) -> bool:
+                print_fn(failed_atk.format_receipt())
+                try:
+                    ans = input_fn(
+                        "Heroic Inspiration available — reroll attack d20? (y/N, must use new roll): "
+                    ).strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    return False
+                return ans in ("y", "yes")
+
+            ev = resolve_combat_move(
+                encounter,
+                player,
+                chosen,
+                game_state,
+                rng=gen,
+                reroll_attack_fn=_ask_reroll,
+            )
+            _record(ev)
+            player_summary = ev.summary
+        elif raw:
+            # Free-form stunt or narrative action; advance turn and let GM adjudicate.
+            player_summary = raw
+            _record(
+                CombatEvent(
+                    round_num=encounter.round_num,
+                    actor_id=player.id,
+                    actor_name=player.name,
+                    side="player",
+                    kind="narrative",
+                    summary=f"{player.name}: {raw}",
+                )
+            )
+        else:
+            continue
+        break
+
+    if not check_combat_end(encounter, game_state):
+        encounter.advance_turn()
+        advance_non_player_turns(
+            encounter,
+            game_state,
+            character_profiles=character_profiles,
+            llm=llm,
+            completion_fn=completion_fn,
+            rng=gen,
+            on_event=_record,
+        )
+
+    end_state = check_combat_end(encounter, game_state)
+    defeat_note = ""
+    if end_state == "defeat":
+        defeat_note = apply_costly_defeat(game_state)
+        print_fn(f"\n[Costly Defeat] {defeat_note}")
+
+    return CombatTurnOutcome(
+        events=tuple(events),
+        combat_context=format_combat_context_for_gm(
+            encounter, game_state, events, defeat_note=defeat_note
+        ),
+        player_summary=player_summary,
+        ended=bool(end_state),
+        outcome=end_state,
+    )

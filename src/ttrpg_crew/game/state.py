@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ttrpg_crew.game.combat import CombatEncounter
 
 from ttrpg_crew.game.dnd_resolver import (
     DeathSaveResult,
@@ -213,6 +216,7 @@ class GameState:
     characters: dict[str, CharacterState] = field(default_factory=dict)
     # Campaign / Kavath clock hook: name -> {"filled": int, "segments": int}.
     clocks: dict[str, dict[str, int]] = field(default_factory=dict)
+    combat: CombatEncounter | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def advance_clock(self, name: str, delta: int = 1) -> bool:
@@ -243,6 +247,7 @@ class GameState:
                 for key, value in self.characters.items()
             },
             "clocks": {k: dict(v) for k, v in self.clocks.items()},
+            "combat": self.combat.to_dict() if self.combat is not None else None,
             "metadata": dict(self.metadata),
         }
 
@@ -262,6 +267,12 @@ class GameState:
             for k, v in raw_clocks.items()
             if isinstance(v, dict)
         }
+        raw_combat = data.get("combat")
+        combat = None
+        if isinstance(raw_combat, dict):
+            from ttrpg_crew.game.combat import CombatEncounter
+
+            combat = CombatEncounter.from_dict(raw_combat)
         return cls(
             campaign_premise=str(data.get("campaign_premise", "")),
             location=str(data.get("location", "")),
@@ -275,5 +286,6 @@ class GameState:
             protagonist=protagonist,
             characters=characters,
             clocks=clocks,
+            combat=combat,
             metadata=dict(data.get("metadata") or {}),
         )

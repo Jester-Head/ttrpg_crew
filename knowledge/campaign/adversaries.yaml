@@ -1,68 +1,182 @@
-# Placeholder D&D adversary stat blocks (not yet wired into combat mechanics).
+# Generic D&D 5e (SRD 5.2.1) adversary stat blocks loaded by services/knowledge.py.
 
 adversaries:
-  clade_enforcer:
-    name: "Siderian Clade Enforcer"
-    hp: 15
-    ac: 11
-    attack_bonus: 3
-    damage: "1d8+3"
-    description: "Armored soldier of the Siderian Clade, wielding industrial weapons."
-
-  shadow_hound:
-    name: "Shadow Hound"
-    hp: 8
-    ac: 13
-    attack_bonus: 2
-    damage: "1d6+2"
-    description: "A beast of living darkness that hunts by sound and fear."
-
-  memory_thief:
-    name: "Memory Thief"
-    hp: 6
-    ac: 14
-    attack_bonus: 4
-    damage: "1d4+1"
-    description: "Spectral entity that feeds on memories, leaving victims confused."
-
-  vigil_construct:
-    name: "Vigil Construct"
-    hp: 4
+  bandit:
+    name: "Bandit"
+    role: bruiser
+    cr: "1/8"
+    hp: 11
     ac: 12
-    attack_bonus: 1
-    damage: "1d4"
-    description: "Small automated construct running on residual spiritus charge."
+    dex_mod: 1
+    attacks:
+      - name: "Scimitar"
+        attack_bonus: 3
+        damage_dice: "1d6"
+        damage_bonus: 1
+        damage_type: slashing
+        range_band: engaged
+      - name: "Light Crossbow"
+        attack_bonus: 3
+        damage_dice: "1d8"
+        damage_bonus: 1
+        damage_type: piercing
+        range_band: far
+    description: "Opportunistic outlaw armed with a curved blade and crossbow."
 
-  old_blood_zealot:
-    # TODO(canon): recast as a fanatic house retainer if ritualist servants fit.
-    name: "Old Blood Zealot"
-    hp: 10
-    ac: 10
-    attack_bonus: 2
-    damage: "1d6+1"
-    description: "Fanatical retainer of an Old Blood house, wielding forbidden preservation rites."
+  guard:
+    name: "Guard"
+    role: bruiser
+    cr: "1/8"
+    hp: 11
+    ac: 16
+    dex_mod: 1
+    attacks:
+      - name: "Spear"
+        attack_bonus: 3
+        damage_dice: "1d6"
+        damage_bonus: 1
+        damage_type: piercing
+        range_band: engaged
+      - name: "Thrown Spear"
+        attack_bonus: 3
+        damage_dice: "1d6"
+        damage_bonus: 1
+        damage_type: piercing
+        range_band: near
+    description: "Watchman or hired sentry in a chain shirt carrying a spear and shield."
 
-  refinery_golem:
-    name: "Refinery Golem"
-    hp: 20
-    ac: 8
-    attack_bonus: 4
-    damage: "2d6+4"
-    description: "Massive construct built from industrial machinery and bound spiritus."
+  wolf:
+    name: "Wolf"
+    role: skirmisher
+    cr: "1/4"
+    hp: 11
+    ac: 13
+    dex_mod: 2
+    attacks:
+      - name: "Bite"
+        attack_bonus: 4
+        damage_dice: "2d4"
+        damage_bonus: 2
+        damage_type: piercing
+        range_band: engaged
+    description: "Fast pack predator that darts in to snap at exposed targets."
 
-  masked_assassin:
-    # TODO(canon): rule who fields elite killers (Clade Command or an Old Blood house).
-    name: "Masked Assassin"
-    hp: 12
-    ac: 15
-    attack_bonus: 5
-    damage: "1d8+2"
-    description: "Elite operative trained in shadow magic and blade work."
+  skeleton:
+    name: "Skeleton"
+    role: ranged
+    cr: "1/4"
+    hp: 13
+    ac: 13
+    dex_mod: 2
+    attacks:
+      - name: "Shortbow"
+        attack_bonus: 4
+        damage_dice: "1d6"
+        damage_bonus: 2
+        damage_type: piercing
+        range_band: far
+      - name: "Shortsword"
+        attack_bonus: 4
+        damage_dice: "1d6"
+        damage_bonus: 2
+        damage_type: piercing
+        range_band: engaged
+    description: "Animated bones obeying dark magic with mindless persistence."
 
-  street_thug:
-    name: "Street Thug"
-    hp: 6
-    ac: 10
-    attack_bonus: 1
-    damage: "1d6"
-    description: "Common criminal looking for easy marks."
+  cultist:
+    name: "Cultist"
+    role: caster
+    cr: "1/8"
+    hp: 9
+    ac: 12
+    dex_mod: 1
+    attacks:
+      - name: "Dark Bolt"
+        attack_bonus: 3
+        damage_dice: "1d6"
+        damage_bonus: 1
+        damage_type: necrotic
+        range_band: far
+      - name: "Dagger"
+        attack_bonus: 3
+        damage_dice: "1d4"
+        damage_bonus: 1
+        damage_type: piercing
+        range_band: engaged
+    description: "Fanatic devotee channeling forbidden rites from the back line."
+
+  shadow:
+    name: "Shadow"
+    role: skirmisher
+    cr: "1/2"
+    hp: 16
+    ac: 12
+    dex_mod: 2
+    attacks:
+      - name: "Strength Drain"
+        attack_bonus: 4
+        damage_dice: "2d6"
+        damage_bonus: 2
+        damage_type: necrotic
+        range_band: engaged
+    description: "Undead silhouette that slips out of dim corners to sap vitality."
+
+  scout:
+    name: "Scout"
+    role: ranged
+    cr: "1/2"
+    hp: 16
+    ac: 13
+    dex_mod: 2
+    attacks:
+      - name: "Longbow"
+        attack_bonus: 4
+        damage_dice: "1d8"
+        damage_bonus: 2
+        damage_type: piercing
+        range_band: far
+      - name: "Shortsword"
+        attack_bonus: 4
+        damage_dice: "1d6"
+        damage_bonus: 2
+        damage_type: piercing
+        range_band: engaged
+    description: "Alert skirmisher who keeps distance and picks targets with a longbow."
+
+  animated_armor:
+    name: "Animated Armor"
+    role: bruiser
+    cr: "1"
+    hp: 33
+    ac: 18
+    dex_mod: 0
+    attacks:
+      - name: "Slam"
+        attack_bonus: 4
+        damage_dice: "1d6"
+        damage_bonus: 2
+        damage_type: bludgeoning
+        range_band: engaged
+    description: "Hollow suit of plate marching forward under a binding enchantment."
+
+  ogre:
+    name: "Ogre"
+    role: bruiser
+    cr: "2"
+    hp: 59
+    ac: 11
+    dex_mod: -1
+    attacks:
+      - name: "Greatclub"
+        attack_bonus: 6
+        damage_dice: "2d8"
+        damage_bonus: 4
+        damage_type: bludgeoning
+        range_band: engaged
+      - name: "Javelin"
+        attack_bonus: 6
+        damage_dice: "2d6"
+        damage_bonus: 4
+        damage_type: piercing
+        range_band: near
+    description: "Hulking brute swinging an iron-banded club."

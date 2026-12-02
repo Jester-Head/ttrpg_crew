@@ -224,13 +224,16 @@ combat:
     {{ combat_state }}
     {% endif %}
 
-    - Initiative and turn order are tracked outside this prompt; react to
-      the player's declared action for this beat only.
+    - Initiative, range bands, attacks, HP, and death saves are resolved by the
+      engine in `Current combat state` above. Narrate those exact outcomes in
+      tight prose without rolling dice or inventing HP/damage numbers.
     - Name visible threats and terrain; keep focus on the human player's turn.
-    - When a roll is needed, state stakes and DC before the player rolls.
+    - When a non-combat stunt or hazard needs a check, state stakes and emit
+      [ROLL: ...].
     - On a new fight, use [COMBAT: adversary_key] once when combat truly begins.
-    - When the fight ends (enemies defeated, fled, or parleyed), emit [COMBAT_END].
-    - Fail forward on bad rolls — add danger or cost, not dead stops.
+    - When the fight ends (enemies defeated, fled, parleyed, or costly defeat),
+      emit [COMBAT_END].
+    - Fail forward on bad rolls and defeats — add danger or cost, not dead stops.
 
   expected_output: >
     2-4 sentences: immediate consequences of the player's action, then
@@ -291,11 +294,12 @@ model_tiers:
     combat:
       description: >
         Combat beat. Context: {{ scene_context }}. Player: {{ player_input }}.
+        {% if combat_state is defined and combat_state %}Combat state (authoritative): {{ combat_state }}{% endif %}
         {% if roll_resolution is defined and roll_resolution %}Resolved roll (narrate this exact outcome): {{ roll_resolution }}{% endif %}
         {% if scene_memory %}Tracked so far (don't contradict): {{ scene_memory }}{% endif %}
         {% if recent_story %}Story so far (stay consistent; don't re-set the
         scene): {{ recent_story }}{% endif %}
-        Tight pacing. Never roll dice; use [ROLL: ...] for checks/saves, [COMBAT: key] when fight starts, [COMBAT_END] when it ends.
+        Tight pacing. Narrate the resolved combat outcomes without inventing rolls or HP numbers; emit [COMBAT: key] to start and [COMBAT_END] when the fight ends.
 
     opening_scene:
       description: >
@@ -341,10 +345,11 @@ model_tiers:
     combat:
       description: >
         Combat. Player: {{ player_input }}. Scene: {{ scene_context }}.
+        {% if combat_state is defined and combat_state %}Combat state: {{ combat_state }}{% endif %}
         {% if roll_resolution is defined and roll_resolution %}Resolved roll (narrate this outcome): {{ roll_resolution }}{% endif %}
         {% if scene_memory %}Known: {{ scene_memory }}{% endif %}
         {% if recent_story %}So far: {{ recent_story }}{% endif %}
-        Fast pacing. Never roll dice; use [ROLL: ...] for checks/saves, [COMBAT: enemy] when fight starts, [COMBAT_END] when it ends.
+        Fast pacing. Narrate resolved combat outcomes without inventing dice or HP; [COMBAT: enemy] starts, [COMBAT_END] ends.
 
     opening_scene:
       description: >

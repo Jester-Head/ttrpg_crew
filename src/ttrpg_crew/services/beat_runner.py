@@ -14,6 +14,7 @@ from ttrpg_crew.game.validator import (
     audit,
     duplicate_companion_line,
     extract_closing_prompt,
+    extract_combat_spec,
     extract_roll_tag,
     extract_scene_tags,
     normalize_rewrite,
@@ -323,11 +324,14 @@ class PromptBackedBeatRunner:
     def _build_segment(self, label: str, text: str, beat: Beat) -> BeatSegment | None:
         if label == "GM":
             text = strip_speaker_label(text, "GM")
+            combat_spec = extract_combat_spec(text)
             text, location_tag, combat_tag = extract_scene_tags(text)
             if location_tag:
                 beat.location_tag = location_tag
             if combat_tag:
                 beat.combat_tag = combat_tag
+            if combat_spec:
+                beat.combat_adversary = combat_spec
             text, roll_request = extract_roll_tag(text)
             if roll_request is not None:
                 beat.roll_request = roll_request

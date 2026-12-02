@@ -25,7 +25,7 @@ from dotenv import load_dotenv
 from ttrpg_crew import session_log
 from ttrpg_crew.config_loader import config_section
 from ttrpg_crew.flow import TTRPGFlow
-from ttrpg_crew.game.commands import handle_slash_command, run_roll_pause
+from ttrpg_crew.game.commands import handle_slash_command, run_combat_turn, run_roll_pause
 from ttrpg_crew.game.scene_tracker import pick_suggestion
 from ttrpg_crew.prompts.prompt_loader import resolve_tier_for_model
 
@@ -188,6 +188,30 @@ def run():
         if pending_replacement:
             player_input = pending_replacement
             continue
+
+        while flow.game_state.combat is not None and flow.game_state.combat.active:
+            combat_outcome = run_combat_turn(
+                flow.game_state.combat,
+                flow.game_state,
+                character_profiles=flow.character_profiles,
+                llm=flow.manager_llm,
+                on_log=session_log.log_resolution,
+            )
+            if combat_outcome.quit_requested:
+                print("\nThe gaslight dims. Farewell.")
+                return
+
+            print("\nThe world responds… (a moment on a local model)\n", flush=True)
+            beat = flow.kickoff(
+                player_input=combat_outcome.player_summary,
+                combat_state=combat_outcome.combat_context,
+                force_gm_frame=True,
+                on_segment=_print_segment,
+            )
+            if combat_outcome.ended:
+                flow.game_state.combat = None
+                flow.game_state.scene_type = "narrative"
+                break
 
         if beat.closing_prompt:
             print(beat.closing_prompt + "\n", flush=True)

@@ -287,6 +287,22 @@ def extract_scene_tags(text: str) -> tuple[str, str | None, str | None]:
     return cleaned, location, combat_event
 
 
+def extract_combat_spec(text: str) -> str | None:
+    """Return the adversary payload from the last [COMBAT: <spec>] start tag, if any."""
+    spec: str | None = None
+    for match in _SCENE_TAG_RE.finditer(text):
+        if match.group("combat_end"):
+            spec = None
+        elif match.group("combat_start"):
+            raw = match.group("combat_start")
+            if ":" in raw:
+                payload = raw.split(":", 1)[1].strip()
+                spec = payload or None
+            else:
+                spec = None
+    return spec
+
+
 _ROLL_TAG_RE = re.compile(r"\[ROLL:\s*(?P<body>[^\]]+)\]", re.I)
 
 
