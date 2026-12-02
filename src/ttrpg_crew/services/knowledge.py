@@ -65,7 +65,7 @@ def require_data_root() -> None:
 # Frozen at import so collection name and chunking stay consistent within a run.
 _rc = config_section("retrieval")
 _COLLECTION = _rc.get("collection", "ttrpg_knowledge")
-_RAG_GLOBS = tuple(_rc.get("sources") or ("lore/*.md", "rules/srd/*.md"))
+_RAG_GLOBS = tuple(_rc.get("sources") or ("rules/srd/*.md",))
 _CHUNK_CHARS = int(_rc.get("chunk_chars", 1000))
 _CHUNK_OVERLAP = int(_rc.get("chunk_overlap", 150))
 

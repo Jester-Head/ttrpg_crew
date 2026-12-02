@@ -23,7 +23,6 @@ tier_selection:
 retrieval:
   collection: ttrpg_knowledge
   sources:
-    - "lore/*.md"
     - "rules/srd/*.md"
   chunk_chars: 1000
   chunk_overlap: 150

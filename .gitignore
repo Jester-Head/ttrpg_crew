@@ -221,6 +221,7 @@ __marimo__/
 .knowledge_store/
 .embak/
 logs/
+knowledge/lore/
 
 # Local assistant settings
 .claude/
