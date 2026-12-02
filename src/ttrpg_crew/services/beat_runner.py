@@ -266,22 +266,36 @@ class PromptBackedBeatRunner:
                 if not is_gm:
                     edited = strip_companion_prompt(edited)
                 if edited.strip():
-                    remaining = self._audit_output(
-                        label,
-                        edited,
-                        protagonist_name=protagonist_name,
-                        companions=companion_names,
-                        character_name=character_name,
-                        prior_companion_lines=prior_companion_lines,
-                    )
-                    if len(remaining) < len(violations):
-                        text = edited
-                        fixed = len(violations) - len(remaining)
-                        self._diag(
-                            f"[audit] {label}: editor fixed {fixed}/{len(violations)} issue(s)"
-                        )
+                    tags_preserved = True
+                    if is_gm:
+                        orig_roll = extract_roll_tag(text)[1]
+                        orig_combat = extract_scene_tags(text)[2]
+                        orig_spec = extract_combat_spec(text)
+                        if orig_roll is not None and extract_roll_tag(edited)[1] is None:
+                            tags_preserved = False
+                        if orig_combat is not None and extract_scene_tags(edited)[2] != orig_combat:
+                            tags_preserved = False
+                        if orig_spec is not None and extract_combat_spec(edited) != orig_spec:
+                            tags_preserved = False
+                    if not tags_preserved:
+                        self._diag(f"[audit] {label}: editor dropped mechanical tag, kept original")
                     else:
-                        self._diag(f"[audit] {label}: editor no better, kept original")
+                        remaining = self._audit_output(
+                            label,
+                            edited,
+                            protagonist_name=protagonist_name,
+                            companions=companion_names,
+                            character_name=character_name,
+                            prior_companion_lines=prior_companion_lines,
+                        )
+                        if len(remaining) < len(violations):
+                            text = edited
+                            fixed = len(violations) - len(remaining)
+                            self._diag(
+                                f"[audit] {label}: editor fixed {fixed}/{len(violations)} issue(s)"
+                            )
+                        else:
+                            self._diag(f"[audit] {label}: editor no better, kept original")
                 else:
                     self._diag(f"[audit] {label}: editor returned empty text, kept original")
 
@@ -332,9 +346,12 @@ class PromptBackedBeatRunner:
                 beat.combat_tag = combat_tag
             if combat_spec:
                 beat.combat_adversary = combat_spec
+            had_roll_tag = "[roll:" in text.lower()
             text, roll_request = extract_roll_tag(text)
             if roll_request is not None:
                 beat.roll_request = roll_request
+            elif had_roll_tag:
+                self._diag("[roll] ignored malformed [ROLL: ...] tag in GM output")
             text, prompt = extract_closing_prompt(text)
             if prompt:
                 beat.closing_prompt = prompt

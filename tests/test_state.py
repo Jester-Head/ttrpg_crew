@@ -32,8 +32,15 @@ def test_character_state_damage_healing_and_death_saves():
     assert c.current_hp == 0
     assert c.dead is False
 
+    # Temp HP absorbs damage at 0 HP before causing a death save failure.
+    c.temp_hp = 4
+    c.apply_damage(3)
+    assert c.temp_hp == 1
+    assert c.death_save_failures == 0
+
     # Damage at 0 HP adds death save failures (2 on a crit).
     c.apply_damage(5)
+    assert c.temp_hp == 0
     assert c.death_save_failures == 1
     c.apply_healing(3)
     assert c.current_hp == 3

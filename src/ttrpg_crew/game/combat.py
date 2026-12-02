@@ -399,7 +399,12 @@ def _combatant_from_character(
         ac = sheet.ac
         attacks = tuple(CombatAttack.from_sheet_attack(sheet, a) for a in sheet.attacks)
         cls_lower = sheet.class_name.lower()
-        role = "caster" if cls_lower in ("wizard", "sorcerer", "warlock", "bard", "cleric", "druid") else "bruiser"
+        if cls_lower in ("wizard", "sorcerer", "warlock", "bard", "cleric", "druid"):
+            role = "caster"
+        elif cls_lower == "ranger":
+            role = "ranged"
+        else:
+            role = "bruiser"
         start_band = "near"
     else:
         dex_mod = 1
@@ -520,11 +525,16 @@ def legal_moves_for_combatant(
         )
 
     if actor.range_band != "far":
+        provokes_oa = actor.range_band == "engaged" and any(
+            o.range_band == "engaged" and any(a.range_band == "engaged" for a in o.attacks)
+            for o in opponents
+        )
+        oa_note = " [provokes Opportunity Attack]" if provokes_oa else ""
         moves.append(
             LegalMove(
                 id="move_back",
                 kind="move_back",
-                label=f"Fall back to {step_back(actor.range_band)} range",
+                label=f"Fall back to {step_back(actor.range_band)} range{oa_note}",
             )
         )
 
@@ -725,7 +735,15 @@ def resolve_combat_move(
         if actor.range_band != "engaged":
             before = actor.range_band
             actor.range_band = step_closer(actor.range_band)
-            summary = f"{actor.name} closes from {before} to {actor.range_band} range."
+            if actor.range_band == "engaged" and not any(o.range_band == "engaged" for o in opponents):
+                near_opp = next((o for o in opponents if o.range_band == "near"), None)
+                if near_opp is not None:
+                    near_opp.range_band = "engaged"
+                    summary = f"{actor.name} closes from {before} and engages {near_opp.name}."
+                else:
+                    summary = f"{actor.name} closes from {before} to {actor.range_band} range."
+            else:
+                summary = f"{actor.name} closes from {before} to {actor.range_band} range."
         else:
             # Actor is already on the front line; pull the closest non-engaged opponent into reach.
             closest = min(opponents, key=lambda o: _BAND_IDX[normalize_range_band(o.range_band)], default=None)
@@ -754,8 +772,67 @@ def resolve_combat_move(
 
     if move.kind == "move_back":
         before = actor.range_band
-        actor.range_band = step_back(actor.range_band)
-        summary = f"{actor.name} falls back from {before} to {actor.range_band} range."
+        opponents = encounter.living_enemies() if actor.is_party else encounter.standing_party()
+        oa_receipt = ""
+        oa_summary = ""
+        oa_log: dict[str, Any] = {}
+        if before == "engaged":
+            threat = next(
+                (
+                    (o, next(a for a in o.attacks if a.range_band == "engaged"))
+                    for o in opponents
+                    if o.range_band == "engaged"
+                    and any(a.range_band == "engaged" for a in o.attacks)
+                ),
+                None,
+            )
+            if threat is not None:
+                opp, melee_atk = threat
+                opp_char = _char_state_for(opp, game_state)
+                opp_exh = opp_char.exhaustion if opp_char is not None else 0
+                oa_res = resolve_attack(
+                    melee_atk.attack_bonus,
+                    actor.ac,
+                    melee_atk.damage_dice,
+                    damage_bonus=melee_atk.damage_bonus,
+                    attack_name=f"{melee_atk.name} (Opportunity Attack)",
+                    damage_type=melee_atk.damage_type,
+                    exhaustion=opp_exh,
+                    rng=gen,
+                )
+                oa_receipt = oa_res.format_receipt()
+                oa_dmg = 0
+                if oa_res.hit:
+                    oa_dmg = _apply_damage(
+                        actor, oa_res.damage_total, game_state, critical=oa_res.critical
+                    )
+                    oa_summary = (
+                        f" {opp.name}'s Opportunity Attack hits for {oa_res.damage_total} damage"
+                        + (
+                            f" ({actor.name} falls!)"
+                            if actor.dead
+                            else (
+                                f" ({actor.name} drops to 0 HP!)"
+                                if actor.hp == 0
+                                else f" ({actor.name}: {actor.hp}/{actor.max_hp} HP)."
+                            )
+                        )
+                    )
+                else:
+                    oa_summary = f" {opp.name}'s Opportunity Attack misses."
+                oa_log = {
+                    "opportunity_attack": {
+                        "attacker": opp.name,
+                        "damage_applied": oa_dmg,
+                        **oa_res.to_dict(),
+                    }
+                }
+
+        if actor.is_standing:
+            actor.range_band = step_back(before)
+            summary = f"{actor.name} falls back from {before} to {actor.range_band} range.{oa_summary}"
+        else:
+            summary = f"{actor.name} tries to fall back from {before} range.{oa_summary}"
         return CombatEvent(
             round_num=encounter.round_num,
             actor_id=actor.id,
@@ -763,6 +840,7 @@ def resolve_combat_move(
             side=actor.side,
             kind="move_back",
             summary=summary,
+            receipt=oa_receipt,
             callout=callout,
             log_record={
                 "source": "combat",
@@ -770,6 +848,7 @@ def resolve_combat_move(
                 "actor": actor.name,
                 "kind": "move_back",
                 "range_band": actor.range_band,
+                **oa_log,
             },
         )
 
@@ -911,8 +990,11 @@ def apply_costly_defeat(game_state: GameState) -> str:
         pc.death_save_failures = 0
         pc.stable = False
         pc.current_hp = 1
-        pc.gain_exhaustion(1)
-        costs.append(f"{pc.name} survives at 1 HP (+1 Exhaustion, now {pc.exhaustion})")
+        if pc.exhaustion < 5:
+            pc.gain_exhaustion(1)
+            costs.append(f"{pc.name} survives at 1 HP (+1 Exhaustion, now {pc.exhaustion})")
+        else:
+            costs.append(f"{pc.name} survives at 1 HP (Exhaustion remains at {pc.exhaustion})")
 
     for clock_name, info in game_state.clocks.items():
         if info.get("filled", 0) < info.get("segments", 4):

@@ -16,6 +16,7 @@ from ttrpg_crew.game.combat import (
     format_combat_hud,
     legal_moves_for_combatant,
     resolve_combat_move,
+    sync_combatant_from_state,
 )
 from ttrpg_crew.game.combat_ai import CompletionFn, advance_non_player_turns
 from ttrpg_crew.game.dnd_resolver import (
@@ -344,6 +345,9 @@ def _handle_rest_command(
     *,
     rng: random.Random | None = None,
 ) -> CommandResult:
+    if game_state.combat is not None and game_state.combat.active:
+        return CommandResult("You cannot take a rest during active combat.")
+
     tokens = arg.strip().lower().split()
     if not tokens or tokens[0] not in ("short", "long"):
         return CommandResult("Usage: /rest short [hit_dice]  or  /rest long")
@@ -368,6 +372,9 @@ def _handle_rest_command(
     for char in party:
         sheet = char.sheet
         if sheet is None:
+            continue
+        if char.dead:
+            lines.append(f"{char.name}: dead (cannot benefit from a rest)")
             continue
         cur_hp = char.current_hp if char.current_hp is not None else sheet.max_hp
         hd_rem = char.hit_dice_remaining if char.hit_dice_remaining is not None else sheet.level
@@ -516,7 +523,16 @@ def run_roll_pause(
     if sheet is None:
         return RollPauseOutcome(status="cancelled")
 
-    helpers = [c for c in game_state.characters.values() if not c.dead]
+    # Help applies to ability/skill checks only (SRD 5.2.1), from standing companions.
+    helpers = (
+        [
+            c
+            for c in game_state.characters.values()
+            if not c.dead and (c.current_hp is None or c.current_hp > 0)
+        ]
+        if request.kind != "save"
+        else []
+    )
     gen = rng if rng is not None else random.Random()
 
     while True:
@@ -537,6 +553,9 @@ def run_roll_pause(
             return RollPauseOutcome(status="cancelled")
 
         if choice.startswith("/"):
+            if choice.lower().split(None, 1)[0] == "/rest":
+                print_fn("\nYou cannot take a rest while a roll is pending.")
+                continue
             cmd_res = handle_slash_command(choice, game_state, rng=gen)
             if cmd_res is not None:
                 print_fn("\n" + cmd_res.text)
@@ -632,6 +651,7 @@ class CombatTurnOutcome:
     ended: bool = False
     outcome: str = ""  # "" | "victory" | "fled" | "defeat"
     quit_requested: bool = False
+    awaiting_stunt: bool = False
 
 
 def _emit_combat_event(
@@ -695,17 +715,25 @@ def run_combat_turn(
         )
 
     player = encounter.current_combatant()
-    if player is None or player.side != "player":
+    if player is not None:
+        sync_combatant_from_state(player, game_state)
+    if player is None or player.side != "player" or not player.is_standing:
+        summary = (
+            "Unconscious — holding on."
+            if (player is not None and player.side == "player")
+            else "Hold position."
+        )
         return CombatTurnOutcome(
             events=tuple(events),
             combat_context=format_combat_context_for_gm(encounter, game_state, events),
-            player_summary="Hold position.",
+            player_summary=summary,
             ended=not encounter.active,
             outcome=encounter.outcome,
         )
 
     moves = legal_moves_for_combatant(encounter, player, game_state)
     player_summary = ""
+    is_stunt = False
 
     while True:
         print_fn("\n" + format_combat_hud(encounter, game_state))
@@ -771,7 +799,8 @@ def run_combat_turn(
             _record(ev)
             player_summary = ev.summary
         elif raw:
-            # Free-form stunt or narrative action; advance turn and let GM adjudicate.
+            # Free-form stunt: pause before advancing turn so the GM can adjudicate or call [ROLL:].
+            is_stunt = True
             player_summary = raw
             _record(
                 CombatEvent(
@@ -786,6 +815,16 @@ def run_combat_turn(
         else:
             continue
         break
+
+    if is_stunt:
+        return CombatTurnOutcome(
+            events=tuple(events),
+            combat_context=format_combat_context_for_gm(encounter, game_state, events),
+            player_summary=player_summary,
+            ended=False,
+            outcome="",
+            awaiting_stunt=True,
+        )
 
     if not check_combat_end(encounter, game_state):
         encounter.advance_turn()
@@ -811,6 +850,54 @@ def run_combat_turn(
             encounter, game_state, events, defeat_note=defeat_note
         ),
         player_summary=player_summary,
+        ended=bool(end_state),
+        outcome=end_state,
+    )
+
+
+def finish_combat_turn_after_stunt(
+    encounter: CombatEncounter,
+    game_state: GameState,
+    *,
+    character_profiles: dict[str, dict[str, Any]] | None = None,
+    llm: Any = None,
+    completion_fn: CompletionFn | None = None,
+    print_fn: Callable[[str], None] = print,
+    rng: random.Random | None = None,
+    on_log: Callable[[dict[str, Any]], None] | None = None,
+) -> CombatTurnOutcome:
+    """Advance past a player stunt turn and resolve subsequent non-player combat turns."""
+    gen = rng if rng is not None else random.Random()
+    events: list[CombatEvent] = []
+
+    def _record(ev: CombatEvent) -> None:
+        events.append(ev)
+        _emit_combat_event(ev, print_fn=print_fn, on_log=on_log)
+
+    if not check_combat_end(encounter, game_state):
+        encounter.advance_turn()
+        advance_non_player_turns(
+            encounter,
+            game_state,
+            character_profiles=character_profiles,
+            llm=llm,
+            completion_fn=completion_fn,
+            rng=gen,
+            on_event=_record,
+        )
+
+    end_state = check_combat_end(encounter, game_state)
+    defeat_note = ""
+    if end_state == "defeat":
+        defeat_note = apply_costly_defeat(game_state)
+        print_fn(f"\n[Costly Defeat] {defeat_note}")
+
+    return CombatTurnOutcome(
+        events=tuple(events),
+        combat_context=format_combat_context_for_gm(
+            encounter, game_state, events, defeat_note=defeat_note
+        ),
+        player_summary="; ".join(e.summary for e in events) or "Combat continues.",
         ended=bool(end_state),
         outcome=end_state,
     )

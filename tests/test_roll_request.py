@@ -50,6 +50,18 @@ def test_parse_roll_tag_shorthand_and_invalid():
     assert parse_roll_tag("CON save DC 13") == RollRequest(
         kind="save", target="con", dc=13
     )
+    assert parse_roll_tag("Persuasion dc=14") == RollRequest(
+        kind="skill", target="persuasion", dc=14
+    )
+    assert parse_roll_tag('DEX save dc=13 adv=true stakes="avoid debris"') == RollRequest(
+        kind="save", target="dex", dc=13, advantage=True, stakes="avoid debris"
+    )
+    assert parse_roll_tag("Wisdom (Perception) DC 15") == RollRequest(
+        kind="skill", target="perception", dc=15
+    )
+    assert parse_roll_tag("skill=Dexterity (Stealth) dc=14") == RollRequest(
+        kind="skill", target="stealth", dc=14
+    )
     assert parse_roll_tag("") is None
     assert parse_roll_tag("skill=nonexistent dc=12") is None
     assert parse_roll_tag("nonsense words") is None

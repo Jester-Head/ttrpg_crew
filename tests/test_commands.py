@@ -172,6 +172,78 @@ def test_roll_pause_back_off_and_freeform_replacement():
     assert replace.replacement_input == "I knock on the front door instead."
 
 
+def test_rest_blocked_in_combat_roll_pause_and_skips_exhaustion_dead():
+    from ttrpg_crew.game.combat import start_combat
+
+    state = _make_state()
+    pc = state.protagonist
+    ally = state.characters["alice"]
+    assert pc is not None and pc.sheet is not None
+
+    pc.apply_damage(5)
+    pc.gain_exhaustion(1)
+
+    # Blocked during active combat.
+    state.combat = start_combat(state, "bandit", {}, rng=random.Random(1))
+    blocked = handle_slash_command("/rest long", state)
+    assert blocked is not None and "combat" in blocked.text.lower()
+    assert pc.current_hp == pc.sheet.max_hp - 5
+    state.combat = None
+
+    # Blocked during a pending roll pause.
+    req = RollRequest(kind="skill", target="stealth", dc=14)
+    answers = iter(["/rest long", "1", "n"])
+    printed: list[str] = []
+    outcome = run_roll_pause(
+        req,
+        state,
+        input_fn=lambda _p: next(answers),
+        print_fn=printed.append,
+        rng=random.Random(7),
+    )
+    assert outcome.status == "resolved"
+    assert any("cannot take a rest" in line.lower() for line in printed)
+    assert pc.exhaustion == 1
+
+    # Exhaustion-6 dead character cannot benefit from a rest.
+    ally.gain_exhaustion(6)
+    assert ally.dead is True and (ally.current_hp or 0) > 0
+    rest_res = handle_slash_command("/rest long", state)
+    assert rest_res is not None and "dead" in rest_res.text.lower()
+    assert ally.dead is True and ally.exhaustion == 6
+
+
+def test_roll_pause_help_excludes_downed_companions_and_saving_throws():
+    state = _make_state()
+    ally = state.characters["alice"]
+
+    # Saving throws do not offer companion Help.
+    save_req = RollRequest(kind="save", target="dex", dc=13)
+    save_printed: list[str] = []
+    save_cancel = run_roll_pause(
+        save_req,
+        state,
+        input_fn=lambda _p: "2",
+        print_fn=save_printed.append,
+    )
+    assert save_cancel.status == "cancelled"
+    assert not any("Help" in line for line in save_printed)
+
+    # Downed (0 HP, not dead) companion cannot Help on a skill check.
+    ally.apply_damage(99)
+    assert ally.current_hp == 0 and ally.dead is False
+    skill_req = RollRequest(kind="skill", target="stealth", dc=14)
+    skill_printed: list[str] = []
+    skill_cancel = run_roll_pause(
+        skill_req,
+        state,
+        input_fn=lambda _p: "2",
+        print_fn=skill_printed.append,
+    )
+    assert skill_cancel.status == "cancelled"
+    assert not any("Help" in line for line in skill_printed)
+
+
 def test_session_log_resolution_writes_jsonl(tmp_path, monkeypatch):
     monkeypatch.setattr(session_log, "_logs_dir", lambda: tmp_path)
     monkeypatch.setattr(session_log, "_rolls", None)

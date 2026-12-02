@@ -12,6 +12,7 @@ from ttrpg_crew.game.combat import (
     legal_moves_for_combatant,
     pair_distance,
     parse_adversary_spec,
+    resolve_combat_move,
     resolve_downed_turn,
     start_combat,
 )
@@ -19,7 +20,11 @@ from ttrpg_crew.game.combat_ai import (
     choose_companion_move,
     choose_enemy_move,
 )
-from ttrpg_crew.game.commands import handle_slash_command, run_combat_turn
+from ttrpg_crew.game.commands import (
+    finish_combat_turn_after_stunt,
+    handle_slash_command,
+    run_combat_turn,
+)
 from ttrpg_crew.game.dnd_sheet import build_character_sheet
 from ttrpg_crew.game.state import CharacterState, GameState
 
@@ -294,3 +299,87 @@ def test_combat_turn_batching_serialization_and_victory():
     assert "Resolved actions this beat" in outcome.combat_context
     assert format_combat_hud(enc, state)
     assert format_combat_context_for_gm(enc, state, list(outcome.events))
+
+
+def test_one_step_engagement_opportunity_attack_and_costly_defeat_cap():
+    state = _make_party_state()
+    enc = start_combat(state, "bandit", SAMPLE_CATALOG, rng=random.Random(5))
+    pc = enc.protagonist_combatant()
+    enemy = enc.living_enemies()[0]
+    assert pc is not None
+
+    # Moving closer from near directly engages a near opponent in one step.
+    moves = legal_moves_for_combatant(enc, pc, state)
+    closer = next(m for m in moves if m.kind == "move_closer")
+    ev_close = resolve_combat_move(enc, pc, closer, state, rng=random.Random(1))
+    assert pc.range_band == "engaged"
+    assert enemy.range_band == "engaged"
+    assert "engages" in ev_close.summary
+
+    # Falling back from engaged melee provokes an Opportunity Attack.
+    engaged_moves = legal_moves_for_combatant(enc, pc, state)
+    back = next(m for m in engaged_moves if m.kind == "move_back")
+    assert "Opportunity Attack" in back.label
+    ev_back = resolve_combat_move(enc, pc, back, state, rng=random.Random(2))
+    assert ev_back.receipt
+    assert "opportunity_attack" in ev_back.log_record
+
+    # Costly defeat caps exhaustion at 5 so the protagonist never dies from the defeat penalty.
+    assert state.protagonist is not None
+    state.protagonist.exhaustion = 5
+    state.protagonist.dead = True
+    state.protagonist.current_hp = 0
+    apply_costly_defeat(state)
+    assert state.protagonist.dead is False
+    assert state.protagonist.current_hp == 1
+    assert state.protagonist.exhaustion == 5
+
+
+def test_stunt_pauses_before_enemy_turn_and_stable_player_skips_menu():
+    state = _make_party_state()
+    enc = start_combat(state, "bandit", SAMPLE_CATALOG, rng=random.Random(6))
+    pc = enc.protagonist_combatant()
+    assert pc is not None
+    enc.turn_index = enc.order.index(pc)
+
+    # Free-form stunt returns awaiting_stunt=True without advancing turn_index.
+    stunt_outcome = run_combat_turn(
+        enc,
+        state,
+        input_fn=lambda _p: "I kick the brazier into the bandit's path.",
+        print_fn=lambda _m: None,
+        rng=random.Random(7),
+    )
+    assert stunt_outcome.awaiting_stunt is True
+    assert enc.current_combatant() is pc
+
+    # Finishing the stunt advances turn_index and resolves non-player turns.
+    follow_up = finish_combat_turn_after_stunt(
+        enc,
+        state,
+        print_fn=lambda _m: None,
+        rng=random.Random(8),
+    )
+    assert len(follow_up.events) >= 1
+
+    # Stable 0-HP player never gets prompted with an empty action menu.
+    assert state.protagonist is not None
+    state.protagonist.current_hp = 0
+    state.protagonist.stable = True
+    enc.turn_index = enc.order.index(pc)
+    prompted = False
+
+    def _fail_input(_p: str) -> str:
+        nonlocal prompted
+        prompted = True
+        return "quit"
+
+    stable_outcome = run_combat_turn(
+        enc,
+        state,
+        input_fn=_fail_input,
+        print_fn=lambda _m: None,
+        rng=random.Random(9),
+    )
+    assert prompted is False
+    assert stable_outcome.quit_requested is False

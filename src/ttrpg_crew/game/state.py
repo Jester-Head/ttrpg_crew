@@ -56,6 +56,12 @@ class CharacterState:
         if dmg == 0 or self.current_hp is None or self.dead:
             return 0
 
+        absorbed = min(self.temp_hp, dmg)
+        self.temp_hp -= absorbed
+        remaining = dmg - absorbed
+        if remaining == 0:
+            return 0
+
         if self.current_hp == 0:
             self.stable = False
             self.death_save_failures = min(3, self.death_save_failures + (2 if critical else 1))
@@ -63,9 +69,6 @@ class CharacterState:
                 self.dead = True
             return 0
 
-        absorbed = min(self.temp_hp, dmg)
-        self.temp_hp -= absorbed
-        remaining = dmg - absorbed
         before = self.current_hp
         self.current_hp = max(0, self.current_hp - remaining)
         if self.current_hp == 0:

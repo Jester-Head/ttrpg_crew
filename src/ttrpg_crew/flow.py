@@ -193,8 +193,11 @@ class TTRPGFlow:
         }
 
     def _grounding_lore(self, *, player_input: str = "") -> str:
-        """Fetch lore chunks up front for medium/small tiers, which do not get tools."""
+        """Fetch lore chunks up front for medium/small tiers when lore sources are indexed."""
         if self.tier not in ("medium", "small") or not self.knowledge_ready:
+            return ""
+        sources = config_section("retrieval").get("sources") or ()
+        if not any("lore" in str(src).lower() for src in sources):
             return ""
         seed = player_input.strip() or self.game_state.location
         query = (

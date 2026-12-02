@@ -25,7 +25,12 @@ from dotenv import load_dotenv
 from ttrpg_crew import session_log
 from ttrpg_crew.config_loader import config_section
 from ttrpg_crew.flow import TTRPGFlow
-from ttrpg_crew.game.commands import handle_slash_command, run_combat_turn, run_roll_pause
+from ttrpg_crew.game.commands import (
+    finish_combat_turn_after_stunt,
+    handle_slash_command,
+    run_combat_turn,
+    run_roll_pause,
+)
 from ttrpg_crew.game.scene_tracker import pick_suggestion
 from ttrpg_crew.prompts.prompt_loader import resolve_tier_for_model
 
@@ -143,6 +148,36 @@ def _build_flow() -> TTRPGFlow:
 _QUIT = {"quit", "exit", "q", ":q"}
 
 
+def _resolve_roll_pauses(flow: TTRPGFlow, beat, *, on_segment) -> tuple[object, str, bool]:
+    """Handle up to 3 chained GM [ROLL: ...] pauses, returning (beat, replacement, cancelled)."""
+    pending_replacement = ""
+    cancelled = False
+    roll_depth = 0
+    while beat.roll_request is not None and roll_depth < 3:
+        roll_depth += 1
+        outcome = run_roll_pause(
+            beat.roll_request,
+            flow.game_state,
+            on_log=session_log.log_resolution,
+        )
+        if outcome.status == "resolved" and outcome.result is not None:
+            receipt = outcome.result.format_receipt()
+            if outcome.helped_by:
+                receipt += f" (Helped by {outcome.helped_by})"
+            print("\nThe world responds… (a moment on a local model)\n", flush=True)
+            beat = flow.kickoff(
+                player_input=receipt,
+                roll_resolution=outcome.gm_resolution,
+                force_gm_frame=True,
+                on_segment=on_segment,
+            )
+        else:
+            pending_replacement = outcome.replacement_input
+            cancelled = not pending_replacement
+            break
+    return beat, pending_replacement, cancelled
+
+
 def run():
     """Run the interactive CLI game loop."""
     load_dotenv()
@@ -161,33 +196,14 @@ def run():
 
         beat = flow.kickoff(player_input=player_input, on_segment=_print_segment)
 
-        pending_replacement = ""
-        roll_depth = 0
-        while beat.roll_request is not None and roll_depth < 3:
-            roll_depth += 1
-            outcome = run_roll_pause(
-                beat.roll_request,
-                flow.game_state,
-                on_log=session_log.log_resolution,
-            )
-            if outcome.status == "resolved" and outcome.result is not None:
-                receipt = outcome.result.format_receipt()
-                if outcome.helped_by:
-                    receipt += f" (Helped by {outcome.helped_by})"
-                print("\nThe world responds… (a moment on a local model)\n", flush=True)
-                beat = flow.kickoff(
-                    player_input=receipt,
-                    roll_resolution=outcome.gm_resolution,
-                    force_gm_frame=True,
-                    on_segment=_print_segment,
-                )
-            else:
-                pending_replacement = outcome.replacement_input
-                break
-
+        beat, pending_replacement, roll_cancelled = _resolve_roll_pauses(
+            flow, beat, on_segment=_print_segment
+        )
         if pending_replacement:
             player_input = pending_replacement
             continue
+        if roll_cancelled:
+            print("\nRoll cancelled — choose a different action.", flush=True)
 
         while flow.game_state.combat is not None and flow.game_state.combat.active:
             combat_outcome = run_combat_turn(
@@ -208,10 +224,51 @@ def run():
                 force_gm_frame=True,
                 on_segment=_print_segment,
             )
+            beat, stunt_replacement, stunt_cancelled = _resolve_roll_pauses(
+                flow, beat, on_segment=_print_segment
+            )
             if combat_outcome.ended:
                 flow.game_state.combat = None
                 flow.game_state.scene_type = "narrative"
                 break
+
+            if combat_outcome.awaiting_stunt:
+                if stunt_cancelled and not stunt_replacement:
+                    print("\nStunt cancelled — pick another combat action.", flush=True)
+                    continue
+                if stunt_replacement and flow.game_state.combat is not None and flow.game_state.combat.active:
+                    print("\nThe world responds… (a moment on a local model)\n", flush=True)
+                    beat = flow.kickoff(
+                        player_input=stunt_replacement,
+                        force_gm_frame=True,
+                        on_segment=_print_segment,
+                    )
+                    beat, _, _ = _resolve_roll_pauses(
+                        flow, beat, on_segment=_print_segment
+                    )
+                if flow.game_state.combat is not None and flow.game_state.combat.active:
+                    follow_up = finish_combat_turn_after_stunt(
+                        flow.game_state.combat,
+                        flow.game_state,
+                        character_profiles=flow.character_profiles,
+                        llm=flow.manager_llm,
+                        on_log=session_log.log_resolution,
+                    )
+                    if follow_up.events or follow_up.ended:
+                        print("\nThe world responds… (a moment on a local model)\n", flush=True)
+                        beat = flow.kickoff(
+                            player_input=follow_up.player_summary,
+                            combat_state=follow_up.combat_context,
+                            force_gm_frame=True,
+                            on_segment=_print_segment,
+                        )
+                        beat, _, _ = _resolve_roll_pauses(
+                            flow, beat, on_segment=_print_segment
+                        )
+                    if follow_up.ended:
+                        flow.game_state.combat = None
+                        flow.game_state.scene_type = "narrative"
+                        break
 
         if beat.closing_prompt:
             print(beat.closing_prompt + "\n", flush=True)

@@ -184,3 +184,83 @@ def test_advance_scene_enters_and_exits_combat():
     assert flow._advance_scene(Beat(location_tag=None, combat_tag="end")) is False
     assert flow.game_state.scene_type == "narrative"
     assert flow.game_state.combat is None
+
+
+def test_editor_cannot_drop_roll_or_combat_tags(monkeypatch):
+    monkeypatch.setattr(session_log, "beat", lambda *args, **kwargs: None)
+    monkeypatch.setattr(session_log, "diag", lambda *args, **kwargs: None)
+
+    class _FakeCrew:
+        usage_metrics = None
+
+        def __init__(self, *, agents, tasks, process, verbose):
+            self._tasks = tasks
+
+        def kickoff(self):
+            for t in self._tasks:
+                t.callback(
+                    "Rain — cold — sharp — hits the latch. [ROLL: skill=Stealth dc=14] [COMBAT: bandit]"
+                )
+
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(beat_runner, "Crew", _FakeCrew)
+    monkeypatch.setattr(beat_runner, "Task", lambda **kw: SimpleNamespace(**kw))
+    monkeypatch.setattr(
+        beat_runner,
+        "load_task_for_game_state",
+        lambda *args, **kwargs: {"description": "d", "expected_output": "e"},
+    )
+
+    runner = beat_runner.PromptBackedBeatRunner(
+        gm_agent=_StubAgent(),
+        companion_agents={},
+        companion_prompt_vars=_prompt_vars(),
+        direct_companions=True,
+        auto_retry=True,
+    )
+    # Editor removes em-dashes but drops both mechanical tags -> must keep original.
+    monkeypatch.setattr(
+        runner, "_edit_output", lambda *args, **kwargs: "Rain hits the latch. What do you do?"
+    )
+    beat = runner.run_beat(
+        game_state_name="narrative",
+        campaign_premise="",
+        scene_context="Dock",
+        recent_story="",
+        player_input="I slip past.",
+        campaign_notes="",
+        session_recap="",
+        combat_state="",
+        party_members="Alice Mercer, Bob Vance",
+        protagonist_name="Clara Stone",
+        selected_speakers=[],
+        gm_intent="",
+        gm_should_frame_first=True,
+    )
+    assert beat.roll_request is not None
+    assert beat.roll_request.target == "stealth"
+    assert beat.combat_tag == "start"
+    assert beat.combat_adversary == "bandit"
+
+
+def test_grounding_lore_skips_srd_only_retrieval(monkeypatch):
+    from ttrpg_crew import flow as flow_mod
+
+    called = False
+
+    def _boom(*args, **kwargs):
+        nonlocal called
+        called = True
+        return "SRD chunk"
+
+    monkeypatch.setattr(flow_mod, "config_section", lambda name: {"sources": ["rules/srd/*.md"]})
+    monkeypatch.setattr(flow_mod, "search_knowledge", _boom)
+
+    flow = object.__new__(TTRPGFlow)
+    flow.tier = "medium"
+    flow.knowledge_ready = True
+    flow.game_state = GameState(campaign_premise="", location="Dock", scene_type="narrative")
+
+    assert flow._grounding_lore(player_input="I check the alley.") == ""
+    assert called is False

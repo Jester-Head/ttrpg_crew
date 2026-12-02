@@ -25,6 +25,11 @@ _KV_RE = re.compile(
     r"""(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^,;]*?)(?=\s+\w+\s*=|[,;]|$))"""
 )
 _DC_RE = re.compile(r"\bdc\s*[:=]?\s*(\d+)\b", re.I)
+_SRD_PAREN_SKILL_RE = re.compile(
+    r"^(?:str(?:ength)?|dex(?:terity)?|con(?:stitution)?|int(?:elligence)?|wis(?:dom)?|cha(?:risma)?)"
+    r"\s*\(([^)]+)\)\s*$",
+    re.I,
+)
 _TRUE_WORDS = {"1", "true", "yes", "y", "on"}
 
 _MARGIN_GUIDANCE: dict[MarginBand, str] = {
@@ -89,8 +94,16 @@ def _parse_bool(raw: str | None) -> bool:
 
 def _try_normalize_target(kind_hint: str, raw: str) -> tuple[str, str] | None:
     cleaned = raw.strip().strip("\"'")
+    cleaned = re.sub(r"\b(?:saving\s+throw|save|check)\b", " ", cleaned, flags=re.I)
+    cleaned = " ".join(cleaned.split())
     if not cleaned:
         return None
+    paren_match = _SRD_PAREN_SKILL_RE.match(cleaned)
+    if paren_match:
+        try:
+            return "skill", normalize_skill(paren_match.group(1))
+        except ValueError:
+            pass
     if kind_hint == "skill":
         try:
             return "skill", normalize_skill(cleaned)
@@ -119,11 +132,40 @@ def _try_normalize_target(kind_hint: str, raw: str) -> tuple[str, str] | None:
         return None
 
 
+def _parse_positional_target(text: str) -> tuple[tuple[str, str] | None, int | None, bool, bool]:
+    dc_match = _DC_RE.search(text)
+    dc = _parse_dc(dc_match.group(1)) if dc_match else None
+    lower = text.lower()
+    dis = bool(re.search(r"\b(?:disadvantage|disadv|dis)\b", lower))
+    adv = bool(re.search(r"\b(?:advantage|adv)\b", lower))
+    is_save = bool(re.search(r"\b(?:saving\s+throw|save)\b", lower))
+
+    cleaned = _DC_RE.sub(" ", text)
+    cleaned = re.sub(
+        r"\b(?:saving\s+throw|save|check|ability|skill|with|advantage|disadvantage|adv|disadv|dis)\b",
+        " ",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(r"[,;:|]", " ", cleaned)
+    cleaned = " ".join(cleaned.split())
+    if not cleaned:
+        return None, dc, adv, dis
+
+    hint = "save" if is_save else ""
+    target_pair = _try_normalize_target(hint, cleaned)
+    if target_pair is None:
+        bare = " ".join(re.sub(r"[()]", " ", cleaned).split())
+        if bare:
+            target_pair = _try_normalize_target(hint, bare)
+    return target_pair, dc, adv, dis
+
+
 def parse_roll_tag(body: str) -> RollRequest | None:
     """Parse the inside of a [ROLL: ...] tag into a RollRequest, or None if invalid.
 
-    Accepts structured key=value syntax (e.g. 'skill=Stealth dc=14 adv=true') as
-    well as plain shorthand ('Stealth DC 14', 'DEX save DC 13 (disadvantage)').
+    Accepts structured key=value syntax (e.g. 'skill=Stealth dc=14 adv=true'),
+    mixed forms ('Persuasion dc=14'), and shorthand ('Wisdom (Perception) DC 15').
     """
     text = (body or "").strip()
     if not text:
@@ -150,12 +192,19 @@ def parse_roll_tag(body: str) -> RollRequest | None:
                 target_pair = _try_normalize_target(hint, kv[key])
                 if target_pair is not None:
                     break
+        pos_dc: int | None = None
+        pos_adv = False
+        pos_dis = False
+        if target_pair is None:
+            leftover = _KV_RE.sub(" ", text).strip()
+            if leftover:
+                target_pair, pos_dc, pos_adv, pos_dis = _parse_positional_target(leftover)
         if target_pair is None:
             return None
 
-        dc = _parse_dc(kv.get("dc"))
-        adv = _parse_bool(kv.get("adv") or kv.get("advantage"))
-        dis = _parse_bool(kv.get("dis") or kv.get("disadvantage"))
+        dc = _parse_dc(kv.get("dc"), fallback=pos_dc if pos_dc is not None else 15)
+        adv = _parse_bool(kv.get("adv") or kv.get("advantage")) or pos_adv
+        dis = _parse_bool(kv.get("dis") or kv.get("disadvantage")) or pos_dis
         stakes = kv.get("stakes", "")
         return RollRequest(
             kind=target_pair[0],
@@ -166,34 +215,14 @@ def parse_roll_tag(body: str) -> RollRequest | None:
             stakes=stakes,
         )
 
-    dc_match = _DC_RE.search(text)
-    dc = _parse_dc(dc_match.group(1)) if dc_match else 15
-    lower = text.lower()
-    dis = bool(re.search(r"\b(?:disadvantage|disadv|dis)\b", lower))
-    adv = bool(re.search(r"\b(?:advantage|adv)\b", lower))
-    is_save = bool(re.search(r"\b(?:saving\s+throw|save)\b", lower))
-
-    cleaned = _DC_RE.sub(" ", text)
-    cleaned = re.sub(
-        r"\b(?:saving\s+throw|save|check|ability|skill|with|advantage|disadvantage|adv|disadv|dis)\b",
-        " ",
-        cleaned,
-        flags=re.I,
-    )
-    cleaned = re.sub(r"[(),;:|]", " ", cleaned)
-    cleaned = " ".join(cleaned.split())
-    if not cleaned:
-        return None
-
-    hint = "save" if is_save else ""
-    target_pair = _try_normalize_target(hint, cleaned)
+    target_pair, dc_opt, adv, dis = _parse_positional_target(text)
     if target_pair is None:
         return None
 
     return RollRequest(
         kind=target_pair[0],
         target=target_pair[1],
-        dc=dc,
+        dc=dc_opt if dc_opt is not None else 15,
         advantage=adv,
         disadvantage=dis,
     )
