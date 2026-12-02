@@ -1,19 +1,4 @@
-"""Run the fixed scenario against a list of models and write a comparison report.
-
-For each model in models.yaml `evaluation:` (or CLI args):
-  1. swap it in via the lms CLI (unload everything, load model + embedder),
-  2. run scripts/ab_beats.py in a fresh process (auto-detect picks the model),
-  3. parse the session .debug.log for the objective evidence: beat timings,
-     auditor violations by rule, editor fix rate, token usage.
-
-The report (logs/model_eval_<timestamp>.md) holds a comparison table, each
-run's full transcript, and an empty "Verdict" section per model — the numbers
-are objective, but whether the prose FITS the campaign is the user's call.
-
-Usage (from the ttrpg_crew project dir):
-    python scripts/eval_models.py                 # models from models.yaml
-    python scripts/eval_models.py model-a model-b # explicit list
-"""
+"""Run scripts/ab_beats.py across models via LM Studio CLI and write a markdown report."""
 
 from __future__ import annotations
 
@@ -57,7 +42,7 @@ def swap_model(cfg: dict, model: str) -> None:
 
 
 def run_scenario() -> tuple[Path, Path]:
-    """Run ab_beats.py in a fresh process; return (transcript, debug_log) paths."""
+    """Run ab_beats.py in a subprocess and return (transcript, debug_log) paths."""
     started = time.time()
     script = Path(__file__).resolve().parent / "ab_beats.py"
     proc = subprocess.run(
@@ -82,7 +67,7 @@ def run_scenario() -> tuple[Path, Path]:
 
 
 def parse_debug(debug_log: Path) -> dict:
-    """Objective metrics from a session .debug.log."""
+    """Extract beat timings, audit counts, and editor fix counts from a debug log."""
     beats: list[float] = []
     violations: dict[str, int] = {}
     fixed = 0
@@ -94,8 +79,6 @@ def parse_debug(debug_log: Path) -> dict:
         elif (m := _AUDIT_RE.match(line)) and m.group(2) != "editor":
             rule = m.group(2)
             violations[rule] = violations.get(rule, 0) + 1
-    # Every violation is handed to the editor (auto_retry), so the fix rate
-    # is fixed / total violations.
     return {
         "beats": beats,
         "avg_beat_s": sum(beats) / len(beats) if beats else 0.0,
@@ -142,8 +125,7 @@ def main() -> None:
     lines = [
         f"# Model evaluation — {datetime.now():%Y-%m-%d %H:%M}",
         "",
-        "Objective numbers below; the prose verdicts are yours — read each",
-        "transcript and fill in its Verdict section.",
+        "Objective numbers below; add prose verdicts after reading each transcript.",
         "",
         "| model | tier | avg beat | max beat | violations | editor fixed | worst rules |",
         "|---|---|---|---|---|---|---|",
@@ -170,7 +152,7 @@ def main() -> None:
             f"Violations by rule: {r['violations'] or 'none'}",
             f"Beat times: {', '.join(f'{b:.1f}s' for b in r['beats'])}",
             "",
-            "### Verdict (yours)",
+            "### Verdict",
             "",
             "- fit to tone/genre: ",
             "- companion voice: ",

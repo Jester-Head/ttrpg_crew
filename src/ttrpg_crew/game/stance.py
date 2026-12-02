@@ -1,13 +1,4 @@
-"""Deterministic companion stance assignment — ported from the AutoGen
-version's BanterGenerator, the engine behind its party friction.
-
-The idea: companions shouldn't react generically; the ENGINE decides their
-conversational move (agree / disagree / none) and the model only performs it.
-The player's input implies an approach (aggressive, stealthy, ...); each
-companion carries a disposition toward each approach in characters.yaml
-(selection.approaches, -2..+2). A strong conflict yields a disagreement with a
-reason; strong alignment yields support. No LLM call, no randomness.
-"""
+"""Rule-based companion stance assignment from player approach keywords."""
 
 from __future__ import annotations
 
@@ -15,8 +6,6 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
-# Approach implied by the player's action. Same keyword style as
-# speaker_policy._SITUATION_KEYWORDS; tune words freely.
 _APPROACH_KEYWORDS: dict[str, tuple[str, ...]] = {
     "aggressive": ("attack", "fight", "force", "threaten", "draw", "strike", "shove", "demand"),
     "diplomatic": ("talk", "negotiate", "persuade", "reason", "offer", "bargain", "calm"),
@@ -25,8 +14,6 @@ _APPROACH_KEYWORDS: dict[str, tuple[str, ...]] = {
     "compassionate": ("help", "save", "protect", "mercy", "comfort", "spare", "heal"),
 }
 
-# Disposition thresholds: at or below DISAGREE_AT -> pushback; at or
-# above AGREE_AT -> support. Between them the companion takes no stance.
 _DISAGREE_AT = -1
 _AGREE_AT = 2
 
@@ -35,7 +22,7 @@ _AGREE_AT = 2
 class Stance:
     move: str  # "agree" | "disagree"
     approach: str
-    strength: int  # abs(disposition): 1 = soft, 2 = hard
+    strength: int  # 1 = soft, 2 = hard
 
 
 _APPROACH_RES: dict[str, re.Pattern[str]] = {
@@ -48,7 +35,7 @@ _APPROACH_RES: dict[str, re.Pattern[str]] = {
 
 
 def detect_approach(text: str) -> str | None:
-    """The first approach the text implies, or None."""
+    """Return the first approach implied by text, or None."""
     for approach, pattern in _APPROACH_RES.items():
         if pattern.search(text):
             return approach
@@ -56,7 +43,7 @@ def detect_approach(text: str) -> str | None:
 
 
 def assign_stance(profile: dict[str, Any], player_input: str) -> Stance | None:
-    """This companion's stance toward the player's current action, if any."""
+    """Return a companion's stance toward the player's action, or None."""
     approach = detect_approach(player_input)
     if not approach:
         return None
@@ -73,14 +60,7 @@ def assign_stance(profile: dict[str, Any], player_input: str) -> Stance | None:
 
 
 def stance_directive(stance: Stance | None) -> str:
-    """Render a stance as a THIS BEAT directive line.
-
-    States only the MOVE (agree/disagree + strength). HOW it is expressed —
-    sharp, warm, cold, mocking — comes from the character's persona and voice
-    examples, never from here; tone direction would flatten every companion
-    into the same register. Wording lives in config/directives.yaml
-    (stance_{move}_{soft|hard} keys, live-editable).
-    """
+    """Render a stance as a directive line using config/directives.yaml."""
     if stance is None:
         return ""
     from ttrpg_crew.prompts.directives import directive

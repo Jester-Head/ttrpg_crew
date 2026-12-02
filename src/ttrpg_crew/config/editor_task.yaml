@@ -1,8 +1,4 @@
-# Editor task — rewrite one flagged output, applying only the listed fixes.
-# Loaded by beat_runner with task_key "base". Variables provided there:
-#   role_kind (GM|companion), character_name, protagonist_name, npc_name,
-#   companion_example,
-#   violations (the fix list), flagged_text (the text to rewrite).
+# Editor task template loaded by beat_runner.py with task_key="base".
 
 base:
   description: >

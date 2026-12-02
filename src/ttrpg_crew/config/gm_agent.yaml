@@ -1,6 +1,4 @@
-# Game Master Agent — setting and persona (role / goal / backstory)
-# Session procedure and output rules live in gm_tasks.yaml
-# Rendered at runtime via prompt_loader.py
+# GM agent role, goal, and backstory templates.
 
 base:
   role: >

@@ -39,8 +39,6 @@ def _apply(state: GameState, update: SceneUpdate, *, tagged=False, player_input=
     )
 
 
-# --- schema / parsing ------------------------------------------------------ #
-
 def test_schema_matches_model_fields():
     assert set(SCENE_UPDATE_SCHEMA["properties"]) == set(SceneUpdate.model_fields)
     assert set(SCENE_UPDATE_SCHEMA["required"]) == set(SceneUpdate.model_fields)
@@ -67,8 +65,6 @@ def test_parse_coerces_loose_shapes():
     assert update.new_facts == ["Vell owes a debt"]
     assert update.summary == ""
 
-
-# --- suggestion cleaning --------------------------------------------------- #
 
 def _clean(values, *, player_input="", limit=3):
     return clean_suggestions(
@@ -109,8 +105,6 @@ def test_clean_drops_placeholders_and_overlong_and_caps():
     out = _clean(["<action>", "Do something...", long, "A1", "Go", "Bribe the clerk", "Hide", "Leave", "Wait"])
     assert out == ["Bribe the clerk", "Hide", "Leave"]
 
-
-# --- applying an update ---------------------------------------------------- #
 
 def test_location_moves_only_when_flagged_and_untagged():
     state = _state()
@@ -167,8 +161,6 @@ def test_apply_replaces_suggestions_with_cleaned_list():
     _apply(state, SceneUpdate(suggested_actions=["1. Hail the barge", "Roll for stealth"]))
     assert state.suggested_actions == ["Hail the barge"]
 
-
-# --- prompt + memory + picking --------------------------------------------- #
 
 def test_messages_carry_state_and_beat():
     state = _state(party_goal="Find the sender", known_facts=["Vell owes a debt"])

@@ -1,18 +1,17 @@
+"""Pydantic schemas for structured LLM outputs (scene tracker and moderator)."""
+
 from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator
 
 
 def _item_text(item: object) -> str:
-    """Flatten one list entry to text ({"name": .., "desc": ..} -> "name: desc")."""
     if isinstance(item, dict):
         return ": ".join(str(v) for v in item.values() if v)
     return str(item)
 
 
 class SceneUpdate(BaseModel):
-    """What the scene tracker reads out of one finished beat (game/scene_tracker)."""
-
     location: str = ""
     location_changed: bool = False
     objective: str = ""
@@ -26,8 +25,7 @@ class SceneUpdate(BaseModel):
     @field_validator("suggested_actions", "new_facts", "resolved_facts", "npcs", mode="before")
     @classmethod
     def _as_string_list(cls, value):
-        # Small models sometimes return one string, null, or objects; keep
-        # whatever text is usable rather than rejecting the whole update.
+        # Coerce null, single strings, or dicts from small models instead of dropping the update.
         if value is None:
             return []
         if isinstance(value, str):

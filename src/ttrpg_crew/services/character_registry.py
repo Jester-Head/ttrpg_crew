@@ -1,3 +1,5 @@
+"""Load companion profiles from YAML and build per-character prompt variables."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -37,19 +39,7 @@ def build_character_prompt_vars(
     common_vars: dict[str, Any],
     character_state: Any | None = None,
 ) -> dict[str, Any]:
-    """
-    Merge static character profile, shared prompt variables, and mutable state.
-
-    Static profile:
-      name, ancestry, class, persona, speech patterns
-
-    Common vars:
-      scene_context, recent_story, player_input, party_members
-
-    Mutable state:
-      conditions, recent turns, inventory, wounds, etc.
-    """
-
+    """Merge static profile, shared beat vars, and live character state for prompt templates."""
     state_vars: dict[str, Any] = {}
 
     if character_state is not None:
@@ -60,9 +50,6 @@ def build_character_prompt_vars(
             "unresolved_hooks": getattr(character_state, "unresolved_hooks", []),
         }
 
-    # Prompts (companion_tasks.yaml) reference {{ character_name }}. Resolve it
-    # from state, then the static profile, falling back to the id so the
-    # StrictUndefined Jinja env never blows up on a missing name.
     character_name = (
         getattr(character_state, "name", None)
         or character_profile.get("name")
@@ -75,9 +62,7 @@ def build_character_prompt_vars(
         **state_vars,
         "character_id": character_id,
         "character_name": character_name,
-        # Few-shot voice examples (companion_tasks.yaml injects these). Guaranteed
-        # present so the StrictUndefined template never trips on a character that
-        # has none.
+        # Required by StrictUndefined templates even when a character defines no examples.
         "examples": character_profile.get("examples", []),
     }
 
@@ -101,8 +86,7 @@ def build_all_character_prompt_vars(
             character_state=character_state,
         )
 
-    # Set each companion's party roster to exclude themselves so both agent
-    # backstories and tasks see the same self-excluded list.
+    # Exclude each companion from its own party_members list to avoid third-person self-references.
     for character_id, prompt_vars in result.items():
         others = [
             str(other_vars["character_name"])

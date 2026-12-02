@@ -1,17 +1,4 @@
-"""The direct companion path: one plain chat completion per companion turn.
-
-The opt-in alternative (TTRPG_DIRECT_COMPANIONS=1) to the default CrewAI agent
-loop. It skips the Agent/Task/ReAct wrapper entirely, so the model spends no
-tokens on a discarded "Thought:" preamble — measured ~7x fewer completion
-tokens — at some cost in the in-scene interplay the CrewAI path showed in
-play-testing.
-
-Everything specific to this path lives here: assembling the system/user
-messages from the same persona + task YAML the CrewAI path uses (so an A/B
-isolates the wrapper, not the prompt content), and the litellm call itself.
-The beat orchestration (who speaks, directives, auditing) stays in
-beat_runner, shared by both paths.
-"""
+"""Direct chat-completion path for companion turns (bypasses CrewAI agent wrapper)."""
 
 from __future__ import annotations
 
@@ -31,13 +18,7 @@ def companion_messages(
     tier: str | None,
     said_so_far: list[str],
 ) -> tuple[str, str, str]:
-    """Assemble (system, user, display_name) for one direct companion call.
-
-    `merged_vars` is the speaker's full prompt variables (common vars +
-    character vars + beat directives), exactly what the CrewAI path renders
-    its task from. The agent's role/goal/backstory become the system message;
-    the rendered task plus what's been said this beat become the user message.
-    """
+    """Build (system, user, display_name) for one direct companion completion."""
     name = str(merged_vars.get("character_name", "the companion"))
 
     cfg = load_task_for_game_state("companion", merged_vars, game_state_name, tier=tier)
@@ -65,16 +46,7 @@ def companion_messages(
 def companion_call(
     llm: Any, system: str, user: str, *, prefill: str = "", debug: bool = False
 ) -> tuple[str, float, Any, Any]:
-    """One companion turn as a plain chat completion — no CrewAI/ReAct wrapper.
-
-    `prefill` pre-shapes the reply by seeding the assistant turn (small models
-    hold format much better mid-answer). Not every OpenAI-compatible server
-    supports a trailing assistant message, so an empty or failed prefilled
-    call quietly retries without it.
-
-    Returns (text, seconds, prompt_tokens, completion_tokens). Token counts
-    are None when the call path can't report usage.
-    """
+    """Run one companion chat completion and return (text, secs, prompt_tokens, completion_tokens)."""
     base_messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
@@ -91,7 +63,7 @@ def companion_call(
             try:
                 resp = _call(base_messages + [{"role": "assistant", "content": prefill}])
                 if not (resp.choices[0].message.content or "").strip():
-                    resp = None  # server ignored the prefill; retry plain
+                    resp = None
             except Exception:
                 resp = None
         if resp is None:
@@ -101,7 +73,7 @@ def companion_call(
         usage = getattr(resp, "usage", None)
         prompt_tokens = getattr(usage, "prompt_tokens", None)
         completion_tokens = getattr(usage, "completion_tokens", None)
-    except Exception as exc:  # fall back to the crewai wrapper (text only)
+    except Exception as exc:
         if debug:
             print(f"[direct] litellm.completion failed ({exc}); using llm.call")
         text = str(llm.call(base_messages)).strip()

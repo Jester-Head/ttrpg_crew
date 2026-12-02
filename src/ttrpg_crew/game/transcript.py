@@ -1,3 +1,5 @@
+"""In-memory session transcript with tail truncation for prompt context."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -35,11 +37,7 @@ class Transcript:
         return "\n".join(lines)
 
     def tail(self, max_chars: int) -> str:
-        """The most recent visible transcript, capped at max_chars.
-
-        Keeps whole entries (newest backwards) so the cut never lands
-        mid-sentence; the newest entries always survive.
-        """
+        """Return the newest visible entries that fit within max_chars."""
         lines: list[str] = []
         used = 0
         for entry in reversed(self.entries):

@@ -1,6 +1,4 @@
-# Companion Agent — stable identity (role / goal / backstory)
-# Operational rules live in companion_tasks.yaml
-# Rendered at runtime via prompt_loader.py
+# Companion agent role, goal, and backstory templates.
 
 base:
   role: >

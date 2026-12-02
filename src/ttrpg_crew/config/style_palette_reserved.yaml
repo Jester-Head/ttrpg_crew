@@ -1,11 +1,4 @@
-# Reserved style phrases — NOT read by the engine.
-#
-# Second-person experience phrases ("a chill crept up your spine") pulled from
-# the active GM palette: they model narrating the player's sensations, which
-# is exactly the player_puppeteering class the auditor polices, so the GM must
-# not be primed with them. Banked here for a later idea: cues for NPCs or AI
-# companions, re-personed per use (first person for a companion, third for an
-# NPC). These were normalized from first person (my -> your) on import.
+# Unused second-person phrases kept out of style_palette.yaml to avoid priming player puppeteering.
 
 phrases:
   - "Something lurked in the corner of your eye."

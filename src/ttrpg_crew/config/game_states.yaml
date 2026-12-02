@@ -1,5 +1,4 @@
-# Maps runtime game_state values to task keys in gm_tasks.yaml / companion_tasks.yaml
-# in this directory. Loaded by prompt_loader.py.
+# Maps runtime game_state names to task keys for prompt_loader.py.
 
 default_task: narrative
 

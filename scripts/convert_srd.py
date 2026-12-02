@@ -1,26 +1,4 @@
-"""Convert the D&D SRD PDF into the Markdown rules corpus in knowledge/rules/srd/.
-
-Download the PDF from https://www.dndbeyond.com/srd, then run (from the
-ttrpg_crew project dir):
-
-    pip install -e ".[srd]"          # pymupdf, only needed for this script
-    python scripts/convert_srd.py path/to/SRD_CC_v5.2.1.pdf
-
-It writes one file per chapter and one per class (class_wizard.md, ...),
-removes generated files the new SRD no longer has, and leaves the folder's
-README.md alone. The game re-indexes the changed rules on its next start. If
-the SRD version changed, update the attribution in README.md and NOTICE.md.
-
-Off-the-shelf PDF-to-Markdown tools scramble this PDF's two-column layout
-(tables from neighbouring columns interleave), hence the custom pass. Layout
-facts it relies on, measured from SRD 5.2.1: 594x783 pages, two columns split
-at x~297, running footer at y>=740. Fonts: chapter 26pt, section 18pt, sub
-14/14.8pt, feature 12pt GillSans-SemiBold, stat-block parts 12pt GillSans
-regular, table captions 10.5pt SemiBold, table cells GillSans 9.2-9.5pt,
-sidebars GillSans 9pt, body Cambria 10 / Optima 9-9.5 (stat blocks), monster
-ability rows GillSans 9.8 + SC700. A future SRD release with a new layout will
-need these re-measured; diff the output against the old files before committing.
-"""
+"""Convert the D&D SRD 5.2.1 PDF into chapter and class Markdown files under knowledge/rules/srd/."""
 
 from __future__ import annotations
 
@@ -31,6 +9,7 @@ from pathlib import Path
 
 import pymupdf
 
+# SRD 5.2.1 page geometry (594x783pt, two columns split at x=297, footer at y>=740).
 GUTTER = 297.0
 FOOTER_Y = 740.0
 LIGATURES = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl"}
@@ -144,9 +123,6 @@ def page_lines(page) -> list[Line]:
     return out
 
 
-# --------------------------------------------------------------------------- #
-# Reading order: full-width bands split the page; columns read L then R.
-# --------------------------------------------------------------------------- #
 @dataclass
 class Band:
     top: float
@@ -241,9 +217,6 @@ def order_page(lines: list[Line]) -> list[Line]:
     return ordered
 
 
-# --------------------------------------------------------------------------- #
-# Rendering
-# --------------------------------------------------------------------------- #
 def styled(spans: list[Span]) -> str:
     """Render spans with **bold** / _italic_ markers, merging same-style runs."""
     runs: list[list] = []
@@ -549,9 +522,6 @@ def render(lines: list[Line]) -> str:
     return "\n\n".join(blocks)
 
 
-# --------------------------------------------------------------------------- #
-# Output: one file per chapter, one per class
-# --------------------------------------------------------------------------- #
 def slug(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")
 

@@ -1,18 +1,4 @@
-"""Scene tracker: read a finished beat into scene state and next-move options.
-
-After each beat, one small structured-output call reads the narration and
-returns where the party is, what they're after, the durable facts and named
-NPCs it established, and a few concrete things the player could do next.
-Adapted from tegridydev/dnd-llm-game's world-update pass (IDCDW licence).
-
-The suggested actions are the point for play: the player can pick one by
-number instead of composing a free-form reply. They live OUTSIDE the prose
-(Beat.suggested_actions, shown by the CLI under the hand-back prompt), so the
-GM's "no option menus" rule still holds for the narration itself.
-
-Everything here is pure (prompt in, text out, state updated in place); the
-LLM call lives in flow.py, so this module tests without a model.
-"""
+"""Scene tracker prompts, JSON parsing, suggestion cleanup, and state merging."""
 
 from __future__ import annotations
 
@@ -28,14 +14,13 @@ from ttrpg_crew.game.state import GameState
 
 _DEFAULTS = {
     "enabled": True,
-    "suggestions": 3,  # how many next moves to ask for (2-4 reads well)
+    "suggestions": 3,
     "max_suggestion_chars": 90,
-    "max_facts": 12,  # oldest facts drop off first
+    "max_facts": 12,
     "max_npcs": 10,
 }
 
-# Strict JSON schema for the server's structured-output mode. Mirrors
-# SceneUpdate (a test keeps the two in step).
+# Mirrors SceneUpdate fields; enforced by tests/test_scene_tracker.py.
 _STRING_LIST = {"type": "array", "items": {"type": "string"}}
 SCENE_UPDATE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -71,7 +56,6 @@ SYSTEM_PROMPT = (
 
 
 def tracker_config() -> dict[str, Any]:
-    """Resolve tracker knobs from models.yaml `scene_tracker:`, with defaults."""
     cfg = config_section("scene_tracker")
     out = dict(_DEFAULTS)
     for key, default in _DEFAULTS.items():
@@ -84,7 +68,6 @@ def tracker_config() -> dict[str, Any]:
 
 
 def _aliases(name: str) -> list[str]:
-    """A character's full name and first name (3+ letters), for matching."""
     name = (name or "").strip()
     first = name.split()[0] if name else ""
     return [alias for alias in dict.fromkeys((name, first)) if len(alias) >= 3]
@@ -110,11 +93,7 @@ def scene_update_messages(
     suggestions: int,
     max_suggestion_chars: int = _DEFAULTS["max_suggestion_chars"],
 ) -> tuple[str, str]:
-    """Build (system, user) for the tracker call.
-
-    `max_suggestion_chars` should be the same limit clean_suggestions()
-    enforces, so the model is asked for what the filter will keep.
-    """
+    """Build (system, user) messages for the scene-tracker completion."""
     player = protagonist_name or "the player"
     action = player_input.strip() or "(opening scene; no action yet)"
     party = ", ".join(n for n in (protagonist_name, *party_names) if n) or "None"
@@ -160,11 +139,7 @@ Return:
 
 
 def parse_scene_update(raw: str) -> SceneUpdate | None:
-    """Parse the tracker's reply; None when there is no usable JSON object.
-
-    Tolerates code fences and prose around the object (the plain-call
-    fallback path, when the server ignored structured output).
-    """
+    """Parse JSON from a tracker reply, returning None if invalid."""
     match = re.search(r"\{.*\}", raw or "", re.DOTALL)
     if not match:
         return None
@@ -175,10 +150,8 @@ def parse_scene_update(raw: str) -> SceneUpdate | None:
         return None
 
 
-# Leading list markers a model adds anyway: "1.", "2)", "(a)", "-", "*", "•".
 _MARKER_RE = re.compile(r"^\s*(?:[-*•]|\(?\d+[.)]|\(?[A-Da-d][.)])\s*")
-# Asking for a roll is the engine's call, not a menu item. Narrow on purpose:
-# "Roll the barrel aside" is an action; "Roll for Perception" is not.
+# Narrow on purpose so physical verbs like "Roll the barrel" pass.
 _ROLL_RE = re.compile(
     r"\b(?:dice|d20|saving throw|skill check|ability check)\b"
     r"|\broll(?:s|ing)?\s+(?:a|an|for|to)\b|\bDC\s*\d",
@@ -195,13 +168,7 @@ def clean_suggestions(
     limit: int,
     max_chars: int = 90,
 ) -> list[str]:
-    """Deterministic last pass over the model's suggested actions.
-
-    Drops what a small model gets wrong most often: list markers, quotes,
-    placeholders, roll talk, the action just taken, near-empty or overlong
-    lines, duplicates, and anything that treats the protagonist as someone
-    else in the room.
-    """
+    """Filter and normalize suggested actions returned by the tracker."""
     taken = " ".join(player_input.split()).casefold()
     cleaned: list[str] = []
     seen: set[str] = set()
@@ -227,7 +194,6 @@ def clean_suggestions(
 
 
 def _npc_key(entry: str) -> str:
-    """The name part of "Name: description" (or "Name - ...", "Name (...)")."""
     return re.split(r"\s*[:(—–]\s*|\s+-\s+", entry, maxsplit=1)[0].strip().casefold()
 
 
@@ -241,12 +207,7 @@ def apply_scene_update(
     tagged_location: bool,
     config: dict[str, Any] | None = None,
 ) -> None:
-    """Fold one tracker update into the game state, in place.
-
-    A [LOCATION:] tag the GM wrote this beat outranks the tracker's guess, and
-    the tracker only moves location/objective when it flags a real change, so a
-    vague reply can't erase what the state already knows.
-    """
+    """Apply one tracker update to GameState in place; GM [LOCATION:] tags take priority."""
     cfg = config or tracker_config()
 
     location = " ".join(update.location.split())
@@ -295,7 +256,7 @@ def apply_scene_update(
 
 
 def format_scene_memory(state: GameState) -> str:
-    """The tracked memory as a compact prompt block ("" before anything is known)."""
+    """Format tracked scene memory for prompt injection, or '' when empty."""
     lines: list[str] = []
     if state.party_goal:
         lines.append(f"Objective: {state.party_goal}")
@@ -309,7 +270,7 @@ def format_scene_memory(state: GameState) -> str:
 
 
 def pick_suggestion(player_input: str, suggestions: list[str]) -> str:
-    """Turn a bare number into the matching suggested action; else pass through."""
+    """Map a 1-based number to its suggested action, or return the stripped input."""
     text = player_input.strip()
     if text.isdigit() and 1 <= int(text) <= len(suggestions):
         return suggestions[int(text) - 1]

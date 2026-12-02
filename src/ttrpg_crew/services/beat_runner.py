@@ -1,3 +1,5 @@
+"""Runs GM and companion tasks for one beat, then audits and optionally edits outputs."""
+
 from __future__ import annotations
 
 import time
@@ -42,15 +44,9 @@ class PromptBackedBeatRunner:
         self.companion_prompt_vars = companion_prompt_vars
         self.tier = tier
         self.llm = llm
-        # Model the editor pass runs on; defaults to the main narration model.
         self.editor_llm = editor_llm if editor_llm is not None else llm
-        # When True, an output that trips the auditor gets one corrective rewrite.
         self.auto_retry = auto_retry
-        # debug=True prints [timing]/[audit] internals; play mode keeps it quiet.
         self.debug = debug
-        # When True, companions are generated with a direct chat completion (no
-        # CrewAI Agent/ReAct wrapper), which avoids the discarded "Thought:"
-        # preamble. The GM still runs through CrewAI. A/B toggle for now.
         self.direct_companions = direct_companions
 
     def run_beat(
@@ -82,9 +78,6 @@ class PromptBackedBeatRunner:
         tasks: list[Task] = []
         agents: list[Agent] = []
 
-        # Per-task timing + output capture. Tasks run sequentially, so each
-        # callback fires in order; we record the gap since the previous task
-        # and stash the raw text for the post-beat audit.
         timings: list[tuple[str, float]] = []
         outputs: list[tuple[str, str]] = []
         clock = {"last": 0.0}
@@ -98,8 +91,6 @@ class PromptBackedBeatRunner:
 
             return cb
 
-        # Display names of the companions who will speak (as their own agents)
-        # right after the GM frames — the GM is told to leave them alone.
         companions_speaking = ", ".join(
             str(self.companion_prompt_vars.get(sid, {}).get("character_name", sid))
             for sid in selected_speakers
@@ -125,9 +116,6 @@ class PromptBackedBeatRunner:
             "gm_intent": gm_intent,
         }
 
-        # GM always runs through CrewAI for now (keeps its search-tool option at
-        # the large tier). Companions either share that crew (default) or, when
-        # direct_companions is on, run as plain chat completions below.
         if gm_should_frame_first:
             gm_task_config = load_task_for_game_state(
                 "gm",
@@ -147,7 +135,6 @@ class PromptBackedBeatRunner:
             agents.append(self.gm_agent)
 
         if self.direct_companions:
-            # GM (if any) runs in its own crew; companions are direct calls.
             if tasks:
                 gm_crew = Crew(
                     agents=agents, tasks=tasks, process=Process.sequential, verbose=False
@@ -156,10 +143,6 @@ class PromptBackedBeatRunner:
                 gm_crew.kickoff()
                 self._log_crew_tokens(gm_crew, timings, len(tasks))
 
-            # Feed each companion what has been said this beat (GM frame, then
-            # prior companions) so they react in context, mirroring the CrewAI
-            # path's task `context`. Prompt assembly + the LLM call live in
-            # services/direct_companions.py.
             gm_text = next((text for label, text in outputs if label == "GM"), "")
             said: list[str] = [f"GM: {gm_text}"] if gm_text else []
             companion_said: list[str] = []
@@ -202,9 +185,6 @@ class PromptBackedBeatRunner:
                     **common_vars,
                     **self.companion_prompt_vars[speaker_id],
                     "party_members": self._party_for(speaker_id, protagonist_name),
-                    # Tasks are built before any output exists, so this carries
-                    # intent + who else speaks + anti-echo (no said-lines yet;
-                    # those arrive at runtime via the task context).
                     "beat_directives": self._beat_directives(
                         speaker_id, beat_intent, selected_speakers,
                         player_input=player_input,
@@ -246,10 +226,6 @@ class PromptBackedBeatRunner:
             parts = "  ".join(f"{label}={secs:.1f}s" for label, secs in timings)
             self._diag(f"[timing] beat breakdown: {parts}")
 
-        # Auditor: flag rule violations, then (if enabled) hand the offending
-        # output to a dedicated editor pass that fixes it minimally. The edit is
-        # kept only when it has strictly fewer violations, so it can never make
-        # the beat worse.
         companion_names = tuple(
             str(v.get("character_name")).strip()
             for v in self.companion_prompt_vars.values()
@@ -312,7 +288,7 @@ class PromptBackedBeatRunner:
             if segment and on_segment is not None:
                 try:
                     on_segment(segment)
-                except Exception as exc:  # a UI bug must never kill the beat
+                except Exception as exc:
                     self._diag(f"[segment] on_segment callback failed: {exc}")
 
         session_log.beat(player_input.strip() or "Opening", str(beat))
@@ -342,7 +318,6 @@ class PromptBackedBeatRunner:
         return violations
 
     def _build_segment(self, label: str, text: str, beat: Beat) -> BeatSegment | None:
-        """Finalize one output into a BeatSegment appended to the beat."""
         if label == "GM":
             text = strip_speaker_label(text, "GM")
             text, location_tag, combat_tag = extract_scene_tags(text)
@@ -366,19 +341,11 @@ class PromptBackedBeatRunner:
         return segment
 
     def _diag(self, line: str) -> None:
-        """Diagnostic sink: print to console only in debug, but always log to file."""
         if self.debug:
             print(line)
         session_log.diag(line)
 
     def _log_crew_tokens(self, crew: Crew, timings: list, task_count: int) -> None:
-        """Log this crew's token accounting (console in debug, always to file).
-
-        Read the line as: completion tokens far above the words you actually see
-        means discarded reasoning (CrewAI's "Thought:" preamble); requests above
-        task_count means an agent took extra ReAct loops; low completion tok/s
-        means the model/quant/GPU is the bottleneck, not the prompt.
-        """
         um = getattr(crew, "usage_metrics", None)
         if um is None:
             return
@@ -393,9 +360,7 @@ class PromptBackedBeatRunner:
         )
 
     def _party_for(self, speaker_id: str, protagonist_name: str) -> str:
-        """The party roster from this companion's seat: the human + the OTHER
-        companions. Excluding themselves stops third-person self-references
-        (ported from the old version, which did the same)."""
+        """Return party roster excluding speaker_id to avoid third-person self-references."""
         others = [
             str(v.get("character_name", sid))
             for sid, v in self.companion_prompt_vars.items()
@@ -412,13 +377,6 @@ class PromptBackedBeatRunner:
         player_input: str = "",
         stance_hint: str = "",
     ) -> str:
-        """A code-built THIS BEAT block telling one companion what the moment is.
-
-        Small models infer poorly from raw transcript, so the engine states it
-        outright: what the player's input means (intent), who else speaks, what
-        was already said, and not to echo it. WHICH lines fire is decided here;
-        the wording comes from config/directives.yaml (live-editable).
-        """
         name = self.companion_prompt_vars.get(speaker_id, {}).get("character_name", speaker_id)
         lines = [directive("header")]
         quoted = player_input.strip()
@@ -454,12 +412,9 @@ class PromptBackedBeatRunner:
     def _edit_output(
         self, label: str, flagged_text: str, violations: list, protagonist_name: str
     ) -> str:
-        """Run the dedicated editor agent to fix flagged output, minimally."""
         is_gm = label == "GM"
         profile = {} if is_gm else self.companion_prompt_vars.get(label, {})
         character_name = "" if is_gm else profile.get("character_name", label)
-        # The companion's few-shot voice lines, so the editor preserves their
-        # register while fixing the tell (GM has no per-character voice).
         voice_examples = [] if is_gm else list(profile.get("examples") or [])
 
         fix_lines = []
@@ -469,8 +424,6 @@ class PromptBackedBeatRunner:
                 line += f" → {v.suggestion}"
             fix_lines.append(line)
 
-        # NPCs (campaign cast) are GM-played and distinct from companions: the
-        # editor's examples use a real NPC name so the boundary reads concrete.
         from ttrpg_crew.services.knowledge import load_campaign_cast
 
         cast = load_campaign_cast()
@@ -516,4 +469,3 @@ class PromptBackedBeatRunner:
             verbose=False,
         )
         return normalize_rewrite(str(crew.kickoff()), character_name)
-

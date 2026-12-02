@@ -1,5 +1,4 @@
-# GM tasks — task key from game_states.yaml in this directory
-# Shared rules in _defaults; mode-specific instructions per task key below.
+# GM task templates keyed by game_states.yaml.
 
 _defaults:
   description: >

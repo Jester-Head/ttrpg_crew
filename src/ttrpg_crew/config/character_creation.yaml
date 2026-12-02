@@ -102,8 +102,6 @@ personality_prompts:
   - field: quirk
     prompt: "A quirk or habit:"
 
-# Current canon factions (the old list — Vestige Assembly, Weaver's Conclave,
-# Eternal Ember, Cognition Collective — predates the lore rewrite).
 factions:
   - key: spiritus_conclave
     name: Spiritus Conclave
@@ -126,8 +124,7 @@ kavath_hooks:
     description: "Carry a debt in memories you can never repay"
     text: "You carry a debt in memories that you can never repay"
   "3":
-    # TODO(canon): "True Name" predates the current lore — rule whether True
-    # Names exist, or remap to a stolen/extracted Quintessa.
+    # TODO(canon): decide whether True Names exist or replace with Quintessa.
     description: "Family member's True Name was stolen"
     text: "A family member's True Name was stolen"
   "4":

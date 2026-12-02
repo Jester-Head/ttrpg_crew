@@ -1,19 +1,4 @@
-"""Hybrid knowledge access for the TTRPG.
-
-Two halves, by design (see the project's "hybrid" knowledge decision):
-
-1. Direct injection — small, high-value files are read straight into prompt
-   variables every beat: the campaign premise and the latest session recap.
-
-2. Retrieval (RAG) — the large reference corpora (lore + SRD rules) are indexed
-   into a persistent chromadb collection, embedded by the LOCAL LM Studio
-   embedding model. The GM reaches them through a search tool, so each beat only
-   pays a cheap query. The index rebuilds itself only when the sources (or the
-   embedding model) change.
-
-Everything here is local: embeddings go to the LM Studio OpenAI-compatible
-endpoint, nothing leaves the machine.
-"""
+"""Campaign data loaders and local ChromaDB indexing/retrieval for lore and SRD rules."""
 
 from __future__ import annotations
 
@@ -27,12 +12,12 @@ from typing import Any
 from ttrpg_crew.config_loader import config_section, load_yaml_config
 
 _CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
-# Optional override for tests (monkeypatch.setattr(knowledge, "_KNOWLEDGE_DIR", ...)).
+# Test hook for overriding the knowledge directory via monkeypatch.
 _KNOWLEDGE_DIR: Path | None = None
 
 
 def data_root() -> Path:
-    """Resolve the folder that holds ``knowledge/`` (reads TTRPG_CREW_ROOT live)."""
+    """Return the directory containing knowledge/, reading TTRPG_CREW_ROOT live."""
     override = os.getenv("TTRPG_CREW_ROOT")
     if override:
         return Path(override).expanduser().resolve()
@@ -56,7 +41,7 @@ def _name_bank_dir() -> Path:
 
 
 def require_data_root() -> None:
-    """Raise a clear error if the knowledge or config directories are missing."""
+    """Raise RuntimeError if required knowledge or config folders are missing."""
     root = data_root()
     knowledge_dir = _knowledge_dir()
     missing = [
@@ -76,34 +61,20 @@ def require_data_root() -> None:
             "TTRPG_CREW_ROOT to the folder that contains `knowledge/`."
         )
 
-# The `retrieval:` section of models.yaml. Frozen at import on purpose: the
-# collection/chunking must stay consistent with the on-disk index for a run.
-_rc = config_section("retrieval")
 
-# Retrieval knobs — sourced from config/models.yaml (see `retrieval:`), so the
-# corpora and chunk sizes are curated in config, not hardcoded here. Name banks
-# (generation) and sessions (direct-injected) are intentionally not listed.
+# Frozen at import so collection name and chunking stay consistent within a run.
+_rc = config_section("retrieval")
 _COLLECTION = _rc.get("collection", "ttrpg_knowledge")
 _RAG_GLOBS = tuple(_rc.get("sources") or ("lore/*.md", "rules/srd/*.md"))
 _CHUNK_CHARS = int(_rc.get("chunk_chars", 1000))
 _CHUNK_OVERLAP = int(_rc.get("chunk_overlap", 150))
 
 
-# --------------------------------------------------------------------------- #
-# Direct injection (no embeddings)
-# --------------------------------------------------------------------------- #
 def load_premise() -> str:
-    """Return the campaign premise text from the campaign frame, or ''.
-
-    The premise lives inside the campaign frame (frame.yaml `premise:`), not a
-    separate file — mirroring the old version, where the campaign details
-    carried the premise.
-    """
     return str(load_campaign_frame().get("premise") or "").strip()
 
 
 def load_latest_session_recap() -> str:
-    """Return the most recent session summary, or '' if there are none."""
     session_dir = _knowledge_dir() / "sessions"
     if not session_dir.is_dir():
         return ""
@@ -122,14 +93,13 @@ _GENDER_LABELS = {
 
 
 def load_name_banks() -> dict[str, dict[str, list[str]]]:
-    """Curated NPC names keyed by ancestry, then by gender group."""
+    """Load NPC name lists keyed by ancestry, then gender group."""
     banks: dict[str, dict[str, list[str]]] = {}
     bank_dir = _name_bank_dir()
     if not bank_dir.is_dir():
         return banks
     for path in sorted(bank_dir.glob("*_names.yaml")):
         data = load_yaml_config(path)
-        # Keep only known gender groups, in canonical order, with list values.
         groups = {
             g: [str(n) for n in data[g]]
             for g in _GENDER_LABELS
@@ -141,7 +111,6 @@ def load_name_banks() -> dict[str, dict[str, list[str]]]:
 
 
 def _sampling_count(key: str, default: int) -> int:
-    """Per-beat injection count from models.yaml `sampling:`, with a default."""
     try:
         return int(config_section("sampling").get(key, default))
     except (TypeError, ValueError):
@@ -149,26 +118,12 @@ def _sampling_count(key: str, default: int) -> int:
 
 
 def sample_name_pool(per_ancestry: int | None = None) -> str:
-    """A fresh per-beat sample of curated NPC names, grouped by ancestry+gender.
-
-    Injected into the GM prompt so new NPCs are named from the campaign's own
-    banks instead of generic AI defaults (Elara, Kael, …), and so the name suits
-    the NPC's pronouns. Re-sampled each beat for variety; names already in the
-    transcript persist on their own.
-
-    `per_ancestry` names are sampled from EACH gender group present, so a fully
-    gendered ancestry (e.g. human) shows he/him + she/her + they/them options
-    while an unclassified one stays a single flat list. Format per ancestry:
-        Human [he/him: A, B; she/her: C, D; they/them: E, F]
-        Clank [Zizi, Zenn]
-    """
+    """Sample NPC names per ancestry and gender group for prompt injection."""
     if per_ancestry is None:
         per_ancestry = _sampling_count("names_per_ancestry", 2)
     banks = load_name_banks()
     entries = []
     for ancestry, groups in banks.items():
-        # Bare list when the only group is the unclassified bucket; otherwise
-        # tag each group with its pronoun hint so the GM can match the NPC.
         only_unsorted = set(groups) == {"unsorted"}
         parts = []
         for group, names in groups.items():
@@ -183,13 +138,6 @@ def sample_name_pool(per_ancestry: int | None = None) -> str:
 
 
 def _palette_leaves(node: Any, label: str):
-    """Yield (category_label, groups) for each leaf category of the palette.
-
-    Categories nest arbitrarily (e.g. sensory -> sound/smell/...); the leaf
-    key is the label injected with the cue so the model knows where a word
-    belongs. A leaf's value is a list whose items are synonym groups (lists)
-    or single phrases (strings).
-    """
     if isinstance(node, dict):
         for key, child in node.items():
             yield from _palette_leaves(child, str(key))
@@ -207,15 +155,7 @@ def _palette_leaves(node: Any, label: str):
 
 
 def sample_style_cues(per_category: int | None = None) -> str:
-    """A fresh per-beat sample of register cues (config/style_palette.yaml).
-
-    The palette is categorized groups of interchangeable words/short phrases
-    (synonyms), NOT rare words with definitions. Each beat we sample a few
-    groups per leaf category and render them WITH their category label
-    ("sound: tolling / creak; smell: tar / river rot") so the model can't
-    apply a word in the wrong lane (the "dirge-like scent" failure).
-    Returns '' when the palette is empty, so the GM just writes plainly.
-    """
+    """Sample labeled register cues from config/style_palette.yaml."""
     if per_category is None:
         per_category = _sampling_count("style_cues_per_category", 2)
     data = load_yaml_config(_CONFIG_DIR / "style_palette.yaml")
@@ -230,7 +170,6 @@ def sample_style_cues(per_category: int | None = None) -> str:
 
 
 def load_campaign_frame() -> dict[str, Any]:
-    """Load the campaign frame (knowledge/campaign/frame.yaml), or {} if absent."""
     import yaml
 
     path = _knowledge_dir() / "campaign" / "frame.yaml"
@@ -241,7 +180,6 @@ def load_campaign_frame() -> dict[str, Any]:
 
 
 def load_campaign_cast() -> list[dict[str, Any]]:
-    """Load the recurring NPC cast (knowledge/campaign/cast.yaml)."""
     import yaml
 
     path = _knowledge_dir() / "campaign" / "cast.yaml"
@@ -253,7 +191,7 @@ def load_campaign_cast() -> list[dict[str, Any]]:
 
 
 def format_cast(cast: list[dict[str, Any]]) -> str:
-    """Compact one-line-per-NPC brief for the GM prompt (keeps them consistent)."""
+    """Format recurring NPC entries as one-line summaries for the GM prompt."""
     def _flat(value: Any) -> str:
         return " ".join(str(value).split())
 
@@ -282,7 +220,6 @@ def format_cast(cast: list[dict[str, Any]]) -> str:
 
 
 def load_player_character() -> dict[str, Any]:
-    """Load the protagonist definition (config/player_character.yaml)."""
     import yaml
 
     path = _CONFIG_DIR / "player_character.yaml"
@@ -294,7 +231,6 @@ def load_player_character() -> dict[str, Any]:
 
 
 def format_protagonist(pc: dict[str, Any]) -> str:
-    """Render the protagonist as a compact one-paragraph brief for prompts."""
     if not pc:
         return "An unnamed newcomer to Gloamvere City."
     name = str(pc.get("name", "")).strip() or "The protagonist"
@@ -309,15 +245,11 @@ def format_protagonist(pc: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-# --------------------------------------------------------------------------- #
-# Retrieval (RAG) over lore + rules
-# --------------------------------------------------------------------------- #
 def _embed_model_name() -> str:
     return os.getenv("LOCAL_EMBED_MODEL", "text-embedding-nomic-embed-text-v1.5")
 
 
 def _embedding_fn():
-    """chromadb embedding function pointed at the LOCAL LM Studio embed model."""
     from chromadb.utils.embedding_functions.openai_embedding_function import (
         OpenAIEmbeddingFunction,
     )
@@ -333,7 +265,6 @@ def _embedding_fn():
 
 
 def _client():
-    """The persistent chromadb client over the on-disk store."""
     import chromadb
     from chromadb.config import Settings
 
@@ -346,7 +277,6 @@ def _client():
 
 
 def _collection():
-    """Get-or-create the persistent knowledge collection."""
     return _client().get_or_create_collection(
         _COLLECTION, embedding_function=_embedding_fn()
     )
@@ -356,12 +286,7 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 
 
 def _split_sections(text: str) -> list[tuple[str, str]]:
-    """Split markdown into (heading-trail, body) sections.
-
-    The trail is the chain of enclosing headings (e.g. "Old Blood Council ▸
-    Patriarch Thorne Blackwater"), so each chunk knows where it lives and never
-    fuses content from unrelated sections.
-    """
+    """Split markdown into (heading_trail, body) pairs."""
     sections: list[tuple[str, str]] = []
     stack: list[tuple[int, str]] = []
     trail = ""
@@ -434,12 +359,7 @@ def _pack_units(units: list[str], sep: str, limit: int, overlap: int) -> list[st
 
 
 def _split_long(body: str) -> list[str]:
-    """Pack paragraphs into chunks bounded by _CHUNK_CHARS.
-
-    Paragraphs larger than the budget (e.g. tables or glossaries without blank
-    lines) fall back to line and word splitting so chunks stay within the
-    embedding model's context window.
-    """
+    """Pack paragraphs into chunks <= _CHUNK_CHARS, splitting oversized blocks by line or word."""
     limit = max(1, _CHUNK_CHARS)
     overlap = max(0, _CHUNK_OVERLAP)
     paragraphs = [p.strip() for p in body.split("\n\n") if p.strip()]
@@ -479,7 +399,6 @@ def _split_long(body: str) -> list[str]:
 
 
 def _iter_doc_chunks(rel: str, text: str):
-    """Yield (id, doc_text) heading-aware chunks for one source file."""
     for trail, body in _split_sections(text):
         label = f"{rel} > {trail}" if trail else rel
         for piece in _split_long(body):
@@ -494,7 +413,6 @@ def _iter_source_files():
 
 
 def _corpus_chunks() -> tuple[list[str], list[str]]:
-    """(ids, docs) for every unique chunk of the current source files."""
     knowledge_dir = _knowledge_dir()
     ids: list[str] = []
     docs: list[str] = []
@@ -512,9 +430,6 @@ def _corpus_chunks() -> tuple[list[str], list[str]]:
 
 
 def _corpus_fingerprint(ids: list[str]) -> str:
-    """Identity of what the index should hold: the chunk ids (content hashes,
-    so they change with any edit, rename, or chunking knob) plus the embedding
-    model, whose vectors are not interchangeable with another model's."""
     digest = hashlib.sha256(_embed_model_name().encode())
     for chunk_id in ids:
         digest.update(chunk_id.encode())
@@ -522,14 +437,7 @@ def _corpus_fingerprint(ids: list[str]) -> str:
 
 
 def ensure_indexed(*, verbose: bool = True) -> int:
-    """Make the collection match the current lore + rules. Returns chunk count.
-
-    Safe to call every run: when the stored fingerprint and chunk count match
-    the sources, this is a no-op (no re-embedding). Otherwise (sources edited,
-    files swapped, embedding model changed, or an earlier run died mid-index)
-    the collection is rebuilt. Embedding errors propagate to the caller, which
-    may choose to disable retrieval and continue.
-    """
+    """Sync the ChromaDB collection with current lore and rules; return chunk count."""
     ids, docs = _corpus_chunks()
     fingerprint = _corpus_fingerprint(ids)
 
@@ -544,8 +452,7 @@ def ensure_indexed(*, verbose: bool = True) -> int:
             print(f"[knowledge] collection ready ({existing} chunks, cached)")
         return existing
 
-    # Stale or partial: start from an empty collection stamped with the new
-    # fingerprint. A run that dies mid-add leaves a short count, caught above.
+    # Recreate stamped with the new fingerprint so interrupted runs are detected by count.
     client.delete_collection(_COLLECTION)
     collection = client.create_collection(
         _COLLECTION,
@@ -561,7 +468,6 @@ def ensure_indexed(*, verbose: bool = True) -> int:
     if verbose:
         reason = "sources changed, re-indexing" if existing else "indexing"
         print(f"[knowledge] {reason} {len(docs)} chunks (embedding locally)...")
-    # Batch to keep request sizes sane for the local embedding server.
     for start in range(0, len(docs), 64):
         collection.add(
             ids=ids[start : start + 64],
@@ -573,7 +479,7 @@ def ensure_indexed(*, verbose: bool = True) -> int:
 
 
 def search_knowledge(query: str, k: int | None = None) -> str:
-    """Return the top-k lore/rules chunks for a query, formatted for a prompt."""
+    """Return up to k lore/rules chunks matching query, separated by '---'."""
     if k is None:
         try:
             k = int(config_section("retrieval").get("top_k", 5))

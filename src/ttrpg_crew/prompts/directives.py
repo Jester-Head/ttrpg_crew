@@ -1,14 +1,4 @@
-"""Wording for engine-built prompt lines (THIS BEAT directives, stance lines,
-direct-path framing).
-
-The engine decides WHICH lines a companion gets (beat_runner / stance.py); the
-words themselves are data and live in config/directives.yaml, live-editable
-like every other prompt file. The defaults below keep the game working if the
-file is missing or a key is absent, same pattern as the auditor thresholds.
-
-Templates use str.format placeholders; each key's available fields are
-documented in directives.yaml.
-"""
+"""Template loader for per-beat companion directives in config/directives.yaml."""
 
 from __future__ import annotations
 
@@ -60,12 +50,12 @@ _DEFAULTS: dict[str, str] = {
 
 
 def directive(key: str, **fields: str) -> str:
-    """The directive line for `key`, formatted; '' for unknown keys."""
+    """Format the directive for key, falling back to _DEFAULTS on missing or invalid templates."""
     raw = load_yaml_config(_PATH).get(key)
     template = raw if isinstance(raw, str) and raw.strip() else _DEFAULTS.get(key, "")
     if not template:
         return ""
     try:
         return template.format(**fields)
-    except (KeyError, IndexError):  # bad placeholder in the config file
+    except (KeyError, IndexError):
         return _DEFAULTS.get(key, "").format(**fields)

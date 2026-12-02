@@ -1,11 +1,4 @@
-"""Deterministic player-intent classification — no LLM call.
-
-The speaker selector already computes who the player addressed and which
-situations a beat implies, but only used them to pick speakers. This module
-promotes the same signals into a BeatIntent the agents are TOLD about, so a
-small model doesn't have to infer "the player asked ME a question" from raw
-transcript. Code computes intent; prompts just receive it.
-"""
+"""Rule-based classification of player input for companion beat directives."""
 
 from __future__ import annotations
 
@@ -15,7 +8,6 @@ from typing import Any
 
 from ttrpg_crew.game.speaker_policy import detect_situations, find_direct_address
 
-# "The player is asking something" — a question mark, or an asking/telling verb.
 _QUESTION_RE = re.compile(r"\?|\b(ask|asks|asking|question|wonder)\b", re.I)
 
 
@@ -33,7 +25,6 @@ def classify_intent(
     character_profiles: dict[str, dict[str, Any]],
     available_speakers: list[str],
 ) -> BeatIntent:
-    """Classify the player's input for this beat."""
     text = player_input.strip()
     if not text:
         return BeatIntent(kind="open")

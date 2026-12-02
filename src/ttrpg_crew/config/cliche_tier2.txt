@@ -1,9 +1,5 @@
-# Tier 2 AI words — fine on their own, suspicious in clusters. The auditor flags
-# only when TWO OR MORE appear in the same output. One word, lowercase, per line.
-# '#' comments ignored. Loaded live by game/validator.py.
-#
-# Deliberately excludes setting-canon and gothic vocabulary: "resonate" (canon),
-# "navigate" (a canal city literally navigates), and atmospheric words.
+# Flagged when audit.cluster_min or more distinct words appear in one output.
+# Exclude setting-canon words such as "resonate" and "navigate".
 
 harness
 foster

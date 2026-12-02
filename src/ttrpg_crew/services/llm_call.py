@@ -1,9 +1,4 @@
-"""Plain chat completions against the local server, outside the CrewAI loop.
-
-Shared by the direct companion path and the scene tracker. Sampling knobs are
-read off the CrewAI LLM object the caller already built (models.yaml `llm:`),
-so a role keeps its temperature etc. without a second config path.
-"""
+"""Direct litellm chat and JSON-schema completions outside the CrewAI agent loop."""
 
 from __future__ import annotations
 
@@ -13,7 +8,7 @@ _SAMPLING_ATTRS = ("temperature", "top_p", "frequency_penalty", "presence_penalt
 
 
 def chat_completion(llm: Any, messages: list[dict[str, str]], **extra: Any) -> Any:
-    """One litellm completion using `llm`'s model, endpoint and sampling."""
+    """Call litellm.completion using the model, endpoint, and sampling attrs from llm."""
     import litellm
 
     params: dict[str, Any] = {}
@@ -34,14 +29,7 @@ def chat_completion(llm: Any, messages: list[dict[str, str]], **extra: Any) -> A
 def json_completion(
     llm: Any, system: str, user: str, *, schema: dict[str, Any], name: str
 ) -> str:
-    """Ask for JSON matching `schema`; return the raw reply text.
-
-    Tries the server's structured-output mode first (LM Studio and other
-    OpenAI-compatible servers constrain generation to the schema, which small
-    models need). A server that rejects `response_format`, or replies empty,
-    gets one plain retry; the caller parses either way. Returns "" when both
-    attempts fail.
-    """
+    """Request JSON matching schema, falling back once to an unconstrained call."""
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},

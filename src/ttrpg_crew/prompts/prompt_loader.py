@@ -1,4 +1,4 @@
-"""Load and render agent/task prompts from YAML with model-tier overrides."""
+"""Load and render agent and task prompts from YAML with model-tier overrides."""
 
 from __future__ import annotations
 
@@ -23,20 +23,16 @@ _TASK_FILES: dict[AgentRole, str] = {
 
 _JINJA_ENV = Environment(undefined=StrictUndefined, autoescape=False)
 
-_RESERVED_TASK_DOC_KEYS = frozenset(
-    {"_defaults", "model_tiers", "base"}
-)
+_RESERVED_TASK_DOC_KEYS = frozenset({"_defaults", "model_tiers", "base"})
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
     assert path.is_file(), f"Prompt file not found: {path}"
-    data = load_yaml_config(path)  # mtime-cached; live edits still apply
+    data = load_yaml_config(path)
     assert data, f"Expected non-empty mapping in {path}"
     return data
 
 
-# Compiled-template cache: prompt text is static between config edits, only the
-# variables change per beat, so parse each template string once.
 _template_cache: dict[str, Any] = {}
 
 
@@ -73,9 +69,7 @@ def _get_tier_field_override(
 
     parts: list[str | None] = []
 
-    # Tier-level _defaults come FIRST so per-task text builds on the shared
-    # rules (e.g. boundary constraints) rather than replacing them. This mirrors
-    # how the top-level _defaults concatenate into base tasks.
+    # Tier _defaults prepend to task-specific text, matching top-level _defaults behavior.
     tier_defaults = tier_block.get("_defaults", {})
     if isinstance(tier_defaults, dict) and field in tier_defaults:
         parts.append(tier_defaults[field])
@@ -84,7 +78,6 @@ def _get_tier_field_override(
     if isinstance(task_specific, dict) and field in task_specific:
         parts.append(task_specific[field])
 
-    # Legacy: a bare field set directly on the tier block (non-dict).
     if not parts and field in tier_block and not isinstance(tier_block[field], dict):
         parts.append(tier_block[field])
 
@@ -129,9 +122,9 @@ def _build_merged_task_fields(
             )
 
     return merged
-    
+
+
 def list_task_keys(task_file: str) -> list[str]:
-    """Return task keys defined in a task YAML (excluding _defaults, model_tiers)."""
     doc = _read_yaml(_PROMPT_CONFIG_DIR / task_file)
     return list_task_keys_from_doc(doc)
 
@@ -146,7 +139,6 @@ def list_task_keys_from_doc(doc: dict[str, Any]) -> list[str]:
 
 
 def load_models_config() -> dict[str, Any]:
-    # Same mtime-cached read as the rest of the engine (config_loader).
     return _read_yaml(_PROMPT_CONFIG_DIR / "models.yaml")
 
 
@@ -155,22 +147,14 @@ def load_game_states_config() -> dict[str, Any]:
 
 
 def _parse_param_billions(model_id: str) -> float | None:
-    """Best-effort parse of a parameter count (in billions) from a model id.
-
-    Matches things like "7b", "70B", "3.8b", and the "8x7b" MoE form (where it
-    takes the per-expert size). Returns the largest plausible match, or None.
-    """
+    """Parse parameter count in billions from a model id (e.g. '7b', '3.8b', '8x7b')."""
     matches = re.findall(r"(\d+(?:\.\d+)?)\s*b\b", model_id.lower())
     sizes = [float(m) for m in matches]
     return max(sizes) if sizes else None
 
 
 def resolve_tier_for_model(model_id: str | None) -> str:
-    """Pick a prompt tier for the given model id (see models.yaml tier_selection).
-
-    Substring override wins; else bucket by parsed parameter count; else the
-    configured default_tier.
-    """
+    """Select a prompt tier from models.yaml overrides, parameter size, or default_tier."""
     models = load_models_config()
     default_tier = models.get("default_tier", "large")
     assert isinstance(default_tier, str), "default_tier must be a string"
@@ -201,7 +185,6 @@ def resolve_tier_for_model(model_id: str | None) -> str:
 
 
 def resolve_model_tier(*, tier: str | None = None) -> str:
-    """Resolve tier from explicit arg, env, or the configured default."""
     if tier:
         return tier
 
@@ -216,11 +199,7 @@ def resolve_model_tier(*, tier: str | None = None) -> str:
 
 
 def resolve_task_key(agent_role: AgentRole, game_state: str) -> str:
-    """
-    Map a runtime game_state string to a task key in the agent's task YAML.
-
-    Examples: game_state \"combat\" -> \"combat\"; unknown -> default_task.
-    """
+    """Map a runtime game_state name to a task key using game_states.yaml."""
     config = load_game_states_config()
     role_block = config.get(agent_role, {})
     assert isinstance(role_block, dict), f"game_states.yaml missing '{agent_role}'"
@@ -240,11 +219,7 @@ def load_agent_config(
     *,
     tier: str | None = None,
 ) -> dict[str, str]:
-    """
-    Build a CrewAI Agent config dict (role, goal, backstory) from YAML.
-
-    agent_file: filename under src/ttrpg_crew/config/, e.g. companion_agent.yaml
-    """
+    """Render an agent YAML (role, goal, backstory) for the active tier."""
     path = _PROMPT_CONFIG_DIR / agent_file
     doc = _read_yaml(path)
     base = doc.get("base", {})
@@ -273,12 +248,7 @@ def load_task_config(
     tier: str | None = None,
     task_key: str = "narrative",
 ) -> dict[str, str]:
-    """
-    Build a CrewAI Task config dict (description, expected_output) from YAML.
-
-    task_file: e.g. gm_tasks.yaml
-    task_key: e.g. narrative, combat, opening_scene, session_resume
-    """
+    """Render a task YAML (description, expected_output) for the given key and tier."""
     path = _PROMPT_CONFIG_DIR / task_file
     doc = _read_yaml(path)
     resolved_tier = resolve_model_tier(tier=tier)
@@ -299,12 +269,6 @@ def load_task_for_game_state(
     *,
     tier: str | None = None,
 ) -> dict[str, str]:
-    """
-    Resolve game_state -> task_key, then load that task from the role's YAML file.
-
-    Example:
-        load_task_for_game_state("gm", vars, "combat")
-    """
     task_key = resolve_task_key(agent_role, game_state)
     task_file = _TASK_FILES[agent_role]
     return load_task_config(task_file, variables, tier=tier, task_key=task_key)

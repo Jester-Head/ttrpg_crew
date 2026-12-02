@@ -1,9 +1,4 @@
-# Campaign Cast — the recurring NPCs this story turns on.  *** PLACEHOLDER. ***
-#
-# Names drawn from knowledge/name_banks/. Each ties (loosely, by name) to a clock
-# in frame.yaml. A compact summary is injected into the GM so these characters
-# stay consistent across scenes; INCIDENTAL NPCs are still generated on the fly
-# from the name banks — only the people who recur and matter live here.
+# Placeholder recurring campaign NPCs injected into GM prompts.
 
 cast:
   - name: Jessa Tamae

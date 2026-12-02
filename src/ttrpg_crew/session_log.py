@@ -1,15 +1,4 @@
-"""Append-only session logs.
-
-Two files per run under logs/, created lazily, so you can read the whole run
-afterward instead of scrolling the terminal:
-
-  * session_<timestamp>.md         — the CLEANED output: each beat's narration
-                                      only, nothing else. This is the transcript.
-  * session_<timestamp>.debug.log  — diagnostics (timing / tokens / audit / raw
-                                      per-agent output), kept out of the clean file.
-
-Logging failures never break a beat.
-"""
+"""Append-only session transcript and debug logs under logs/."""
 
 from __future__ import annotations
 
@@ -26,11 +15,7 @@ _meta: dict[str, str] = {}
 
 
 def set_meta(**fields: str) -> None:
-    """Record run metadata (model, tier, ...) for the log headers.
-
-    Call before the first beat (main.py does, right after model detection) so
-    the lines land in the header when the files are lazily created.
-    """
+    """Set key-value metadata written to the header when log files open."""
     _meta.update({k: str(v) for k, v in fields.items()})
 
 
@@ -66,7 +51,6 @@ def _ensure_open() -> None:
 
 
 def path() -> Optional[Path]:
-    """Path to the clean transcript (the .md)."""
     return _clean_path
 
 
@@ -81,13 +65,13 @@ def _emit(handle, text: str) -> None:
 
 
 def diag(line: str) -> None:
-    """Log one diagnostic line to the .debug.log (kept out of the transcript)."""
+    """Append one diagnostic line to the debug log."""
     _ensure_open()
     _emit(_debug, line)
 
 
 def beat(header: str, text: str) -> None:
-    """Log one beat's clean narration to the transcript, under a numbered header."""
+    """Append one beat's narration to the transcript log."""
     global _beat_n
     _ensure_open()
     _beat_n += 1

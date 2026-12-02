@@ -1,15 +1,4 @@
-# Manager (moderator) task — selects who speaks the next beat.
-#
-# Output MUST be a single JSON object matching game/schemas.py:ModeratorSelection.
-# The task key is resolved from the runtime game_state via game_states.yaml
-# (the `manager:` block). Shared contract lives in _defaults; each task key
-# below adds state-specific pacing guidance.
-#
-# Required template variables (provide these from the flow):
-#   protagonist, scene_context, player_input, recent_story,
-#   available_speakers   -> list of companion ids that MAY speak this beat
-#   speaker_weights      -> advisory scores from
-#                           game/speaker_policy.calculate_soft_speaker_weights
+# Optional LLM moderator task templates; output must match schemas.ModeratorSelection.
 
 _defaults:
   description: >

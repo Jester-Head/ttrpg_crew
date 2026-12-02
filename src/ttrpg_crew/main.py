@@ -1,3 +1,5 @@
+"""CLI entry point and model setup for ttrpg_crew."""
+
 from __future__ import annotations
 
 import json
@@ -6,16 +8,11 @@ import sys
 import urllib.request
 import warnings
 
-# Cosmetic: CrewAI Task callbacks (our timing/audit hooks) are closures, which
-# makes pydantic warn they can't be serialized for checkpointing. We don't use
-# checkpointing, so silence this one line to keep play output clean.
+# CrewAI warns that closure callbacks cannot be serialized for checkpointing;
+# checkpointing is unused here.
 warnings.filterwarnings("ignore", message=r".*callbacks cannot be serialized.*")
 
-# Windows consoles default to cp1252, which crashes CrewAI's verbose logger when
-# it prints emoji (and mangles em-dashes/smart-quotes from the lore as "?").
-# Force UTF-8 so logs and narration render correctly. line_buffering flushes on
-# every newline so status/progress lines appear live during the long model
-# calls, instead of being block-buffered until the program exits.
+# Windows consoles default to cp1252, which breaks CrewAI emoji logs and Unicode text.
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(encoding="utf-8", line_buffering=True)
@@ -41,17 +38,11 @@ def _get_json(url: str):
 
 
 def detect_loaded_model(base_url: str) -> str | None:
-    """Return the chat model currently RESIDENT in LM Studio.
+    """Return the chat model currently loaded in the local server, or None.
 
-    LM Studio's OpenAI-compatible /v1/models lists every *downloaded* model
-    (JIT loading advertises them all), so it can't tell us what's actually in
-    memory — and naming a non-resident model would force a slow cold load.
-
-    The native /api/v0/models endpoint reports a per-model `state`, so we prefer
-    the one that is genuinely `loaded`. We fall back to /v1/models only if the
-    native endpoint isn't reachable.
+    Prefers LM Studio's /api/v0/models because /v1/models lists unloaded
+    downloaded models too, which triggers a cold load if selected.
     """
-    # LM Studio native API lives under /api/v0; derive it from the /v1 base_url.
     root = base_url.rstrip("/")
     if root.endswith("/v1"):
         root = root[: -len("/v1")]
@@ -60,11 +51,9 @@ def detect_loaded_model(base_url: str) -> str | None:
         for entry in native.get("data") or []:
             if not isinstance(entry, dict):
                 continue
-            # Chat models are type llm/vlm; skip embeddings. Only take loaded.
             if entry.get("state") == "loaded" and entry.get("type") != "embeddings":
                 return entry.get("id")
 
-    # Fallback: OpenAI-compatible list (cannot distinguish loaded; skip embedders).
     data = _get_json(base_url.rstrip("/") + "/models")
     if data:
         for entry in data.get("data") or []:
@@ -75,7 +64,6 @@ def detect_loaded_model(base_url: str) -> str | None:
 
 
 def _env_flag(name: str, *, default: bool) -> bool:
-    """Read an on/off env var properly: '0', 'false', 'no', 'off' disable."""
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
@@ -83,36 +71,12 @@ def _env_flag(name: str, *, default: bool) -> bool:
 
 
 def _build_flow() -> TTRPGFlow:
-    """Resolve the local model + prompt tier and construct the flow.
-
-    Config via .env at the project root (all optional):
-        LOCAL_LLM_BASE_URL=http://localhost:1234/v1   # LM Studio server URL
-        LOCAL_LLM_API_KEY=lm-studio                   # LM Studio ignores the value
-        LOCAL_LLM_MODEL=...        # force a model id instead of auto-detecting
-        LOCAL_MANAGER_MODEL=...    # faster model for the moderator + scene tracker
-        LOCAL_EDITOR_MODEL=...     # faster model for the AI-ism editor pass
-        LOCAL_EDITOR_BASE_URL=...  # server for the editor model (defaults to main)
-        LOCAL_EDITOR_API_KEY=...   # api key for the editor server (defaults to main)
-        TTRPG_CREW_MODEL_TIER=...  # force large|medium|small instead of auto
-        TTRPG_DEBUG=1              # show engine internals (panels, timing, audit)
-
-    By default the loaded model is detected from the server and its size decides
-    the prompt tier (see models.yaml: tier_selection).
-
-    Editor model note: the editor only runs when the auditor flags output, so a
-    small/fast model is ideal. But on a SINGLE GPU with one LM Studio server,
-    naming a different model than the GM forces JIT swap churn (unload GM, load
-    editor, swap back) every time it fires — far slower overall. Use
-    LOCAL_EDITOR_MODEL only when that model can stay resident: either a second
-    endpoint (set LOCAL_EDITOR_BASE_URL) or enough VRAM to hold both at once.
-    """
+    """Configure local LLMs from environment and models.yaml and return a TTRPGFlow."""
     debug = bool(os.getenv("TTRPG_DEBUG"))
 
     base_url = os.getenv("LOCAL_LLM_BASE_URL", "http://localhost:1234/v1")
     api_key = os.getenv("LOCAL_LLM_API_KEY", "lm-studio")
 
-    # Sampling knobs (temperature/top_p/max_tokens/timeout) come from models.yaml
-    # `llm:`. `defaults` is the narration baseline; manager/editor override it.
     llm_cfg = config_section("llm")
     base_params = dict(llm_cfg.get("defaults") or {})
 
@@ -129,9 +93,6 @@ def _build_flow() -> TTRPGFlow:
     tier = os.getenv("TTRPG_CREW_MODEL_TIER") or resolve_tier_for_model(model_id)
     llm = _make_llm(model_id, base_params)
 
-    # Manager (LLM moderator) and editor get their own LLM with role sampling,
-    # even on the GM's model — sampling is per-request, so no model swap. A
-    # separate model id / endpoint is only used when its env var is set.
     manager_model_id = os.getenv("LOCAL_MANAGER_MODEL")
     manager_llm = _make_llm(manager_model_id or model_id, _role_params("manager"))
 
@@ -143,8 +104,6 @@ def _build_flow() -> TTRPGFlow:
         key=os.getenv("LOCAL_EDITOR_API_KEY"),
     )
 
-    # The scene tracker shares the moderator's model (both emit JSON) but has
-    # its own sampling block.
     tracker_llm = _make_llm(manager_model_id or model_id, _role_params("tracker"))
 
     if debug:
@@ -154,22 +113,12 @@ def _build_flow() -> TTRPGFlow:
             f"editor={editor_model_id or model_id}  base_url={base_url}"
         )
 
-    # Speaker selection is deterministic by default (fast, no per-beat LLM call).
-    # Set TTRPG_LLM_MODERATOR=1 to use the LLM manager agent instead.
     use_llm_moderator = bool(os.getenv("TTRPG_LLM_MODERATOR"))
-
-    # Companions run through the CrewAI agent loop by default — in play-testing
-    # it produced richer in-scene interplay than the direct path. Set
-    # TTRPG_DIRECT_COMPANIONS=1 for direct chat completions instead (no ReAct
-    # preamble; measured ~7x fewer completion tokens — the fast option). The GM
-    # is on CrewAI either way.
     use_direct_companions = _env_flag("TTRPG_DIRECT_COMPANIONS", default=False)
 
     if debug:
         print(f"[ttrpg] direct_companions={use_direct_companions}")
 
-    # Stamp run metadata into the session log headers so each transcript says
-    # which model/settings produced it (essential when comparing models).
     session_log.set_meta(
         model=model_id,
         tier=tier,
@@ -194,27 +143,18 @@ _QUIT = {"quit", "exit", "q", ":q"}
 
 
 def run():
-    """Play the game: clean narration in, your action out, repeat.
-
-    Only the story is shown. Set TTRPG_DEBUG=1 to see engine internals.
-    """
+    """Run the interactive CLI game loop."""
     load_dotenv()
 
     print("Loading Gloamvere City…  (first load can take a minute)", flush=True)
     flow = _build_flow()
 
-    # Segments arrive one speaker at a time (audited and edited before
-    # delivery), so the GM's text shows the moment it's ready instead of
-    # after every companion — the same per-segment contract a chat-style
-    # GUI will consume ("X is typing…" then the finished message).
     def _print_segment(segment) -> None:
         print(segment.render() + "\n", flush=True)
 
     player_input = ""
     first = True
     while True:
-        # A cue before the (slow) model call so it's clear the GM is working,
-        # not waiting on the player.
         cue = "The party gathers" if first else "The world responds"
         print(f"\n{cue}… (a moment on a local model)\n", flush=True)
 
@@ -222,8 +162,6 @@ def run():
         if beat.closing_prompt:
             print(beat.closing_prompt + "\n", flush=True)
 
-        # Suggested next moves, kept apart from the story so they read as
-        # options, not narration. Free-form typing always works too.
         suggestions = beat.suggested_actions
         for number, action in enumerate(suggestions, start=1):
             print(f"  {number}. {action}", flush=True)

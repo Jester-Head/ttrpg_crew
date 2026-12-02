@@ -1,17 +1,4 @@
-"""Top-level orchestration for a single TTRPG beat.
-
-Each kickoff() call runs one beat:
-
-    1. load character profiles + campaign grounding (character_registry, knowledge)
-    2. game state (in-memory; save/load persistence is still future work)
-    3. build prompt variables                        (character_registry)
-    4. pick speakers: deterministic selector by default, LLM moderator opt-in
-    5. classify player intent + assign companion stances (intent, stance)
-    6. run the GM and selected companions            (beat_runner)
-    7. audit/edit output, update transcript and scene state
-    8. track the scene: objective, facts, NPCs, suggested next actions
-       (scene_tracker; one structured-output call)
-"""
+"""Top-level orchestration for a single TTRPG beat."""
 
 from __future__ import annotations
 
@@ -71,7 +58,7 @@ from ttrpg_crew.tools.knowledge_tool import search_world_knowledge
 
 
 class TTRPGFlow:
-    """Runs one beat of the session. Construct, then call ``kickoff()``."""
+    """Orchestrates one session beat per kickoff() call."""
 
     def __init__(
         self,
@@ -87,63 +74,32 @@ class TTRPGFlow:
         use_llm_moderator: bool = False,
         use_direct_companions: bool = False,
     ) -> None:
-        # Speaker selection: deterministic by default (fast, consistent, no LLM
-        # call). Set use_llm_moderator=True to fall back to the LLM manager agent
-        # (richer subtext-reading, but slow and inconsistent on small models).
         self.use_llm_moderator = use_llm_moderator
-        # When True, companions skip the CrewAI Agent/ReAct wrapper and run as
-        # direct chat completions (faster, no discarded reasoning). A/B toggle.
         self.use_direct_companions = use_direct_companions
-        # debug=True shows engine internals (agent panels, [timing]/[audit]
-        # lines); play mode keeps it False so only the story is printed.
         self.debug = debug
         self.tier = tier
         self.llm = llm
-        # The moderator only emits speaker-selection JSON — it doesn't need the
-        # big narration model. Route it to a faster model when one is provided,
-        # otherwise reuse the main llm.
         self.manager_llm = manager_llm or llm
-        # The editor fixes flagged output; model-agnostic, defaults to the main
-        # model. Point it at a faster model later if desired.
         self.editor_llm = editor_llm or llm
-        # The scene tracker emits JSON like the moderator, so it defaults to
-        # the moderator's model.
         self.tracker_llm = tracker_llm or self.manager_llm
         self.transcript = Transcript()
 
-        # Fail fast with guidance if the campaign/lore/SRD corpus is missing
-        # (e.g. installed wrong, or launched from a layout where the data root
-        # can't be found). Better a clear error here than a silently empty game.
         require_data_root()
 
-        # The protagonist anchors every scene. Two distinct values: the
-        # formatted character SHEET (grounding text the GM frames around) and
-        # the short NAME (transcript labels, party rosters, audit patterns,
-        # and prompt lines like 'never call them "<name>"').
         pc = load_player_character()
         self.protagonist = format_protagonist(pc)
         self.protagonist_name = (pc.get("name") or "").strip() or protagonist_name
 
-        # The recurring campaign cast — injected each beat so these NPCs stay
-        # consistent. Incidental NPCs are still generated from the name banks.
         self.cast_brief = format_cast(load_campaign_cast())
-
-        # 1. Load character profiles (TODO: requires config/characters.yaml).
         self.character_profiles = load_character_profiles()
-
-        # 2. Load current game state (TODO: read from a save via storage.save_game).
         self.game_state = game_state or self._new_game_state()
 
-        # Ensure every enabled character has a CharacterState entry.
         for character_id, profile in self.character_profiles.items():
             self.game_state.characters.setdefault(
                 character_id,
                 CharacterState(id=character_id, name=profile.get("name", character_id)),
             )
 
-        # Index lore + rules once (local embeddings). If the embedding server is
-        # unreachable, disable retrieval and keep playing — direct injection of
-        # premise/recap still works without it.
         self.knowledge_ready = False
         try:
             ensure_indexed(verbose=self.debug)
@@ -153,8 +109,7 @@ class TTRPGFlow:
                 print(f"[knowledge] retrieval disabled ({exc})")
 
     def _new_game_state(self) -> GameState:
-        """Opening state — the starting location comes from the campaign frame."""
-        opening = (load_campaign_frame().get("opening") or {})
+        opening = load_campaign_frame().get("opening") or {}
         location = str(opening.get("location") or "").strip() or "Gloamvere City"
         return GameState(
             campaign_premise="",
@@ -164,8 +119,6 @@ class TTRPGFlow:
 
     @staticmethod
     def _recent_story_chars() -> int:
-        """Cap on the story-so-far injected each beat (models.yaml context:),
-        read live so it can be tuned mid-session."""
         try:
             return int(config_section("context").get("recent_story_chars", 4000))
         except (TypeError, ValueError):
@@ -174,23 +127,15 @@ class TTRPGFlow:
     def _common_vars(self, *, player_input: str = "") -> dict[str, Any]:
         gs = self.game_state
         return {
-            # Direct-injected knowledge: premise + latest session recap are small
-            # and high-value, so they go straight into the prompt every beat.
             "campaign_premise": gs.campaign_premise or load_premise(),
             "protagonist": self.protagonist,
             "cast": self.cast_brief,
             "name_pool": sample_name_pool(),
             "style_cues": sample_style_cues(),
             "scene_context": gs.location,
-            # What the scene tracker has pinned down so far (objective, facts,
-            # NPCs met) — "" until the first beat has been tracked.
             "scene_memory": format_scene_memory(gs),
-            # The story so far — the continuity the GM and companions write
-            # against. Tail-capped (models.yaml context:) so long sessions
-            # don't blow the model's window; newest beats always survive.
             "recent_story": self.transcript.tail(self._recent_story_chars()),
             "player_input": player_input,
-            # campaign_notes carries auto-retrieved lore for tool-less tiers.
             "campaign_notes": self._grounding_lore(player_input=player_input),
             "session_recap": load_latest_session_recap(),
             "combat_state": "",
@@ -201,13 +146,7 @@ class TTRPGFlow:
         }
 
     def _grounding_lore(self, *, player_input: str = "") -> str:
-        """Auto-retrieve relevant lore for small/medium tiers.
-
-        Capable (large) tiers drive the search tool themselves, so they get
-        nothing here. Weaker tiers can't use the ReAct tool reliably, so we
-        fetch the lore for them and inject it — keeping faction roles and NPCs
-        accurate without the fragile tool protocol.
-        """
+        """Fetch lore chunks up front for medium/small tiers, which do not get tools."""
         if self.tier not in ("medium", "small") or not self.knowledge_ready:
             return ""
         seed = player_input.strip() or self.game_state.location
@@ -224,12 +163,6 @@ class TTRPGFlow:
         self,
         common_vars: dict[str, Any],
     ) -> ModeratorSelection:
-        """Decide who speaks this beat.
-
-        Default: deterministic selection (game.speaker_policy.select_speakers) —
-        no LLM call. With use_llm_moderator=True, run the manager agent instead
-        (richer subtext, but a slow per-beat call that small models do poorly).
-        """
         available_speakers = list(self.character_profiles.keys())
 
         if not self.use_llm_moderator:
@@ -297,11 +230,6 @@ class TTRPGFlow:
         raw: str,
         available_speakers: list[str],
     ) -> ModeratorSelection | None:
-        """Parse the moderator's raw output into a validated ModeratorSelection.
-
-        Tolerates code fences and surrounding prose, and drops any selected
-        ids that are not actually available speakers.
-        """
         match = re.search(r"\{.*\}", raw, re.DOTALL)
         if not match:
             return None
@@ -321,23 +249,17 @@ class TTRPGFlow:
         beat_start = time.perf_counter()
         common_vars = self._common_vars(player_input=player_input)
 
-        # 3. Build prompt variables for each companion.
         companion_prompt_vars = build_all_character_prompt_vars(
             character_profiles=self.character_profiles,
             common_vars=common_vars,
             game_state=self.game_state,
         )
 
-        # 4. Run the moderator to select speakers.
         moderator_start = time.perf_counter()
         selection = self._select_speakers(common_vars)
         moderator_secs = time.perf_counter() - moderator_start
 
-        # Build the agents for this beat.
-        # Agentic tools use CrewAI's ReAct text protocol, which small/medium
-        # models routinely fumble (e.g. emitting `Action: none` and stalling).
-        # Gate tools to capable (large) tiers; weaker tiers rely on the
-        # direct-injected premise/recap and plain narration instead.
+        # CrewAI ReAct tools stall small/medium models; only attach tools on large tier.
         gm_tools: list[Any] = []
         if self.tier in (None, "large"):
             gm_tools.append(roll_dice)
@@ -363,7 +285,6 @@ class TTRPGFlow:
             for speaker_id in selection.selected_speakers
         }
 
-        # 5. Run the selected agents.
         runner = PromptBackedBeatRunner(
             gm_agent=gm_agent,
             companion_agents=companion_agents,
@@ -375,17 +296,12 @@ class TTRPGFlow:
             direct_companions=self.use_direct_companions,
         )
 
-        # What the player's input MEANS, computed in code (no LLM call) and told
-        # to the agents outright, so small models don't have to infer it.
         beat_intent = classify_intent(
             player_input=player_input,
             character_profiles=self.character_profiles,
             available_speakers=list(self.character_profiles.keys()),
         )
 
-        # Each selected companion's stance toward the player's approach (the old
-        # AutoGen BanterGenerator, deterministic): the engine picks the move,
-        # the model performs it. Empty string = no stance this beat.
         stance_hints = {
             sid: stance_directive(
                 assign_stance(self.character_profiles.get(sid, {}), player_input)
@@ -419,15 +335,12 @@ class TTRPGFlow:
         )
         beat_secs = time.perf_counter() - beat_call_start
 
-        # 6. Update state and record continuity so the next beat remembers this
-        # turn (the player's action, then the beat) and the scene advances.
         self._update_turn_counts(selection.selected_speakers)
         if player_input.strip():
             self.transcript.append(self.protagonist_name, player_input.strip())
         self.transcript.append("GM", str(result))
         tagged_location = self._advance_scene(result)
 
-        # 7. Read the finished beat into scene memory + next-move suggestions.
         tracker_start = time.perf_counter()
         result.suggested_actions = self._track_scene(
             str(result), player_input, tagged_location=tagged_location
@@ -442,8 +355,7 @@ class TTRPGFlow:
             f"tracker={tracker_secs:.1f}s  "
             f"total={time.perf_counter() - beat_start:.1f}s"
         )
-        # Console only in debug, but always into the session debug log — the
-        # evaluation harness reads beat timings from there.
+        # Always write timing to the debug log for scripts/eval_models.py.
         if self.debug:
             print(timing)
         session_log.diag(timing)
@@ -451,11 +363,7 @@ class TTRPGFlow:
         return result
 
     def _advance_scene(self, beat: Beat | str) -> bool:
-        """Update location and scene_type from GM tags on the beat.
-
-        Returns whether the GM set the location with a tag this beat (which
-        outranks the scene tracker's reading).
-        """
+        """Update location and scene_type from GM tags; returns True if location was tagged."""
         if isinstance(beat, Beat):
             location = beat.location_tag
             combat_event = beat.combat_tag
@@ -475,11 +383,7 @@ class TTRPGFlow:
     def _track_scene(
         self, beat_text: str, player_input: str, *, tagged_location: bool
     ) -> list[str]:
-        """Run the scene tracker on the finished beat; return suggested actions.
-
-        Never breaks the beat: with the tracker off, no model, or an unusable
-        reply, the scene memory is left as it was and no suggestions are shown.
-        """
+        """Update scene memory from the finished beat and return suggested actions."""
         cfg = tracker_config()
         self.game_state.suggested_actions = []
         if not cfg["enabled"] or self.tracker_llm is None or not beat_text.strip():
@@ -530,5 +434,4 @@ class TTRPGFlow:
                 state.recent_turns += 1
                 state.total_turns += 1
             else:
-                # Decay so the spotlight rotates back over time.
                 state.recent_turns = max(0, state.recent_turns - 1)

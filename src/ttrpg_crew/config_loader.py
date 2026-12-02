@@ -1,12 +1,4 @@
-"""Single source for the engine's tunable knobs (config/models.yaml).
-
-Data = config, logic = code. Every numeric dial the engine exposes — LLM
-sampling, speaker selection, auditor strictness, retrieval, per-beat sampling —
-lives in models.yaml and is read through here. The file is re-parsed only when
-it changes on disk (mtime check), so edits apply on the next beat without a
-restart, the same way the cliche word lists do, but without re-reading YAML on
-every call.
-"""
+"""Mtime-cached readers for YAML config files and plain-text word lists."""
 
 from __future__ import annotations
 
@@ -16,15 +8,11 @@ from typing import Any
 CONFIG_DIR = Path(__file__).resolve().parent / "config"
 _CONFIG_PATH = CONFIG_DIR / "models.yaml"
 
-# path -> (mtime, parsed dict)
 _caches: dict[Path, tuple[float, dict[str, Any]]] = {}
 
 
 def load_yaml_config(path: Path) -> dict[str, Any]:
-    """A YAML config file as a dict, re-parsed only when the file changes.
-
-    Malformed or missing files yield {} so callers fall back to code defaults.
-    """
+    """Load a YAML mapping, re-reading only when mtime changes; returns {} on error."""
     try:
         mtime = path.stat().st_mtime
     except OSError:
@@ -44,21 +32,14 @@ def load_yaml_config(path: Path) -> dict[str, Any]:
 
 
 def load_models_config() -> dict[str, Any]:
-    """Return models.yaml as a dict, re-reading it only when the file changes."""
     return load_yaml_config(_CONFIG_PATH)
 
 
-# path -> (mtime, lines)
 _line_caches: dict[Path, tuple[float, list[str]]] = {}
 
 
 def load_text_lines(path: Path) -> list[str]:
-    """Non-empty, non-comment lines of a text file, mtime-cached.
-
-    The shared reader for curated word lists (cliche tiers, register breaks,
-    name banks): live-editable like the YAML configs, without re-reading the
-    file on every beat. Missing files yield [].
-    """
+    """Load non-empty, non-comment lines from a text file, cached by mtime."""
     try:
         mtime = path.stat().st_mtime
     except OSError:
@@ -76,6 +57,6 @@ def load_text_lines(path: Path) -> list[str]:
 
 
 def config_section(name: str) -> dict[str, Any]:
-    """Return one top-level mapping from models.yaml ({} if absent or malformed)."""
+    """Return a top-level mapping from models.yaml, or {} if absent."""
     section = load_models_config().get(name)
     return section if isinstance(section, dict) else {}

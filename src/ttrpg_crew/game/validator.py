@@ -1,15 +1,4 @@
-"""Rule-based output validator (auditor layer 1).
-
-Cheap, instant, no LLM. Catches the structural mistakes small models make most
-often — the GM puppeteering the player, option menus, companions leaking
-mechanics — by inspection. These are HEURISTICS: advisory warnings, not hard
-truths. They feed two things:
-
-  * immediate visibility (printed as [audit] lines after each beat), and
-  * a labeled dataset for the eventual fine-tune / LLM-editor layer.
-
-Severity is intentionally just "warning" for now; nothing is blocked.
-"""
+"""Rule-based output auditor and text normalizer for GM and companion beats."""
 
 from __future__ import annotations
 
@@ -22,8 +11,6 @@ from ttrpg_crew.config_loader import config_section, load_text_lines
 
 _CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 
-# Auditor strictness — defaults here, overridable live via models.yaml `audit:`.
-# Each override is cast to its default's type (int thresholds, float ratios).
 _DEFAULT_AUDIT = {
     "companion_bloat_words": 35,
     "em_dash_max": 3,
@@ -34,7 +21,6 @@ _DEFAULT_AUDIT = {
 
 
 def _audit_cfg() -> dict:
-    """Resolve audit thresholds from models.yaml, with code defaults."""
     cfg = config_section("audit")
     out = dict(_DEFAULT_AUDIT)
     for key, default in out.items():
@@ -47,11 +33,6 @@ def _audit_cfg() -> dict:
 
 
 def _config_terms(filename: str) -> list[str]:
-    """A curated word-list file (one term per line; '#' comments ignored).
-
-    mtime-cached via config_loader, so edits still apply on the next beat
-    without a restart but the file isn't re-read on every audit.
-    """
     return load_text_lines(_CONFIG_DIR / filename)
 
 
@@ -59,15 +40,10 @@ def _config_terms(filename: str) -> list[str]:
 class Violation:
     rule: str
     detail: str
-    suggestion: str = ""  # how to fix it, fed to the auto-retry
+    suggestion: str = ""
 
 
-# Verbs that imply the player's own VOLITION (chosen action/decision/speech).
-# The GM may frame the scene — including where the character is (stand, sit,
-# are) — and narrate what the character perceives (see, hear, notice), since
-# presenting the world is the GM's job. What the GM may not do is decide what
-# the character *does*, *says*, or *wants*. Stative positioning and perception
-# verbs are deliberately excluded.
+# Excludes stative and perception verbs (stand, see, hear) so GM scene framing passes.
 _AGENCY_VERBS = (
     r"(?:feels?|felt|thinks?|thought|knows?|knew|remembers?|realizes?|decides?|"
     r"wants?|wishes?|grabs?|draws?|drew|swings?|strikes?|runs?|ran|walks?|steps?|"
@@ -75,30 +51,22 @@ _AGENCY_VERBS = (
     r"attacks?|dodges?|chooses?|refuses?|agrees?)"
 )
 
-# "you <verb>" — narrating the player's chosen action, speech, or decision.
 _GM_PUPPET_VERB_RE = re.compile(r"\byou\s+(?:\w+\s+){0,1}" + _AGENCY_VERBS + r"\b", re.I)
-# "your <(adj )*inner-life noun>" — narrating the player's thoughts or emotions.
-# Physical/body nouns are excluded: "blood on your hands" is world description.
+# Inner-life nouns only; physical nouns like "blood on your hands" are allowed.
 _GM_PUPPET_POSS_RE = re.compile(
     r"\byour\s+(?:\w+\s+){0,2}"
     r"(?:mind|memor(?:y|ies)|thoughts?|feelings?|resolve|courage|will|"
     r"conscience|soul|guilt|fear|dread)\b",
     re.I,
 )
-# The GM's hand-back-to-player prompt, in its common variants. Shared single
-# source: the GM may close with it (and the assembler moves it last); a
-# companion emitting it is narrator leakage.
 CLOSING_PROMPT_WORDS = (
     r"(?:what\s+(?:do|will)\s+you\s+do|what\s+do\s+you\s+say"
     r"|how\s+do\s+you\s+respond|what'?s\s+your\s+(?:move|next\s+move))"
 )
-# Closing "what do you do?" is allowed for the GM; don't trip the verb rule.
 _PROMPT_RE = re.compile(CLOSING_PROMPT_WORDS + r"\s*\??", re.I)
 
-# (A)/(B) or "A)" / "1." choice menus.
 _OPTION_RE = re.compile(r"\(\s*[A-Da-d]\s*\)|(?:^|\n)\s*[A-D1-4][.)]\s+\S", re.M)
 
-# Companion mechanics talk (D&D terms; plain-English words only in game phrasing).
 _MECH_RE = re.compile(
     r"\b\d+d\d+\b|\bDC\s*\d+|\broll(?:s|ed|ing)?\b|"
     r"\bd(?:4|6|8|10|12|20|100)\b|\bAC\s*\d+\b|\bhit\s+(?:points?|dice)\b|(?-i:\bHP\b)|"
@@ -116,9 +84,7 @@ def _snippet(match: re.Match) -> str:
     return "…" + text[start:end].strip() + "…"
 
 
-# Verbs that mean a companion is speaking, emoting, or acting — the companion
-# agent's job, not the GM's. Static presence ("stands", "waits", "is", "remains")
-# is deliberately excluded so the GM can still note that they're there.
+# Excludes static presence verbs (stands, waits, is, remains) so the GM can note presence.
 _COMPANION_VOICE_VERBS = (
     r"(?:says?|said|murmurs?|murmured|whispers?|whispered|mutters?|muttered|"
     r"asks?|asked|repl(?:y|ies|ied)|answers?|answered|adds?|added|growls?|"
@@ -127,7 +93,6 @@ _COMPANION_VOICE_VERBS = (
     r"glances?|darts?|hardens?|tenses?|stiffens?|frowns?|winces?|tilts?|"
     r"regards?|flinches?|bristles?|perch(?:es|ed)?|readies|eyes)"
 )
-# GM describing a companion's body/expression ("the companion's hand trembles").
 _COMPANION_BODY_NOUNS = (
     r"(?:face|eyes|gaze|voice|hands?|expression|jaw|shoulders?|brow|lips|"
     r"fingers?|head|mouth|features?)"
@@ -135,7 +100,7 @@ _COMPANION_BODY_NOUNS = (
 
 
 def _name_aliases(name: str) -> tuple[str, ...]:
-    """Full name and first token (3+ chars), ordered longest first."""
+    """Return full name and first token (3+ chars), ordered longest first."""
     cleaned = " ".join((name or "").split())
     if not cleaned:
         return ()
@@ -148,7 +113,6 @@ def _name_aliases(name: str) -> tuple[str, ...]:
 
 @lru_cache(maxsize=None)
 def _companion_voice_res(name: str) -> tuple[re.Pattern, ...]:
-    """Compiled GM-voices-this-companion patterns across full and first-name aliases."""
     aliases = _name_aliases(name)
     if not aliases:
         return ()
@@ -163,7 +127,6 @@ def _companion_voice_res(name: str) -> tuple[re.Pattern, ...]:
 
 @lru_cache(maxsize=None)
 def _self_narrate_res(character_name: str) -> tuple[re.Pattern, ...]:
-    """Patterns catching a companion narrating themselves in third person."""
     cleaned = " ".join((character_name or "").split())
     if not cleaned:
         return ()
@@ -172,7 +135,7 @@ def _self_narrate_res(character_name: str) -> tuple[re.Pattern, ...]:
         re.compile(rf"\b{re.escape(cleaned)}\b(?:['’]s\s+\w|\s+\w)", re.I),
     ]
     if len(parts) > 1 and len(parts[0]) >= 3:
-        # Exclude the rest of the full name so self-introductions ("I'm First Last.") pass.
+        # Exclude the second name token so self-introductions ("I'm First Last.") pass.
         patterns.append(
             re.compile(
                 rf"\b{re.escape(parts[0])}\b(?:['’]s\s+\w|\s+(?!{re.escape(parts[1])}\b)\w)",
@@ -184,7 +147,6 @@ def _self_narrate_res(character_name: str) -> tuple[re.Pattern, ...]:
 
 @lru_cache(maxsize=None)
 def _player_narrate_re(protagonist_name: str) -> re.Pattern | None:
-    """Compiled companion-narrates-the-player pattern across full and first-name aliases."""
     aliases = _name_aliases(protagonist_name)
     if not aliases:
         return None
@@ -200,8 +162,6 @@ def audit_gm(
 ) -> list[Violation]:
     violations: list[Violation] = []
 
-    # GM voicing/acting ANY companion (companions speak as their own agents).
-    # Collect every offending name so the editor can fix them all in one pass.
     voiced = []
     for name in companions:
         name = (name or "").strip()
@@ -221,7 +181,7 @@ def audit_gm(
             )
         )
 
-    # Blank out the closing prompt so "what do you do" can't match agency verbs.
+    # Blank out the closing prompt so "what do you do" does not match agency verbs.
     scannable = _PROMPT_RE.sub(" ", text)
 
     m = _GM_PUPPET_VERB_RE.search(scannable) or _GM_PUPPET_POSS_RE.search(scannable)
@@ -274,7 +234,7 @@ def extract_scene_tags(text: str) -> tuple[str, str | None, str | None]:
     """Parse and strip [LOCATION:], [COMBAT:], and [COMBAT_END] tags from GM text.
 
     Returns (cleaned_text, location, combat_event) where combat_event is
-    "start", "end", or None. If multiple tags appear, the last one wins.
+    "start", "end", or None. When multiple tags appear, the last one wins.
     """
     location: str | None = None
     combat_event: str | None = None
@@ -299,9 +259,7 @@ def extract_scene_tags(text: str) -> tuple[str, str | None, str | None]:
     return cleaned, location, combat_event
 
 
-# The hand-back prompt at the very END of an output, in optional quote/markdown
-# wrappers. The leading wrapper only matches right after whitespace so a quote
-# closing the preceding dialogue isn't swallowed into the match.
+# Leading wrapper requires whitespace or start-of-string so closing dialogue quotes stay intact.
 _CLOSING_PROMPT_END_RE = re.compile(
     r'(?:(?<=\s)["*_]+|^["*_]+|(?<=\s)|^)'
     + CLOSING_PROMPT_WORDS
@@ -311,12 +269,7 @@ _CLOSING_PROMPT_END_RE = re.compile(
 
 
 def extract_closing_prompt(text: str) -> tuple[str, str]:
-    """Split a trailing hand-back prompt off the text.
-
-    Returns (text_without_prompt, prompt) — prompt is "" when none is found.
-    The beat assembler uses the prompt (re-rendered after the companions);
-    companion outputs just discard it (never theirs to say).
-    """
+    """Split a trailing turn-handoff prompt off text, returning (body, prompt)."""
     m = _CLOSING_PROMPT_END_RE.search(text)
     if not m:
         return text, ""
@@ -324,17 +277,11 @@ def extract_closing_prompt(text: str) -> tuple[str, str]:
 
 
 def strip_companion_prompt(text: str) -> str:
-    """Remove a trailing hand-back prompt from a companion's output.
-
-    Companions sometimes echo the GM's "What do you do?" (transcript-format
-    imitation); it is never theirs to say, so the assembler strips it
-    deterministically instead of waiting for an editor pass.
-    """
     return extract_closing_prompt(text)[0]
 
 
 def strip_speaker_label(text: str, *labels: str) -> str:
-    """Remove leaked leading speaker labels ("GM:", "<companion name>:", ...)."""
+    """Strip leading speaker labels (e.g. 'GM:', 'Name:') using full and first-name aliases."""
     expanded: list[str] = []
     seen: set[str] = set()
     for label in labels:
@@ -345,7 +292,6 @@ def strip_speaker_label(text: str, *labels: str) -> str:
                 expanded.append(alias)
     if not expanded:
         return text
-    # Strip repeatedly to peel chained labels like "GM: Name: ...".
     changed = True
     while changed:
         changed = False
@@ -357,10 +303,7 @@ def strip_speaker_label(text: str, *labels: str) -> str:
     return text
 
 
-# Lead-in labels a rewriter sometimes prepends despite instructions
-# ("Rewritten text:", "Here is the corrected version:", ...). The "here is"
-# form must mention the rewrite itself (corrected/revised/text/version/...) so
-# in-fiction lines like 'Here is the key: take it.' are never stripped.
+# "Here is" form requires a rewrite keyword so dialogue like "Here is the key: take it." passes.
 _REWRITE_LEADIN_RE = re.compile(
     r"^(?:here(?:'s| is)[^\n:]{0,40}?"
     r"(?:rewrit\w*|correct\w*|revis\w*|edit\w*|fix\w*|version|text|output)[^\n:]{0,20}:"
@@ -371,12 +314,9 @@ _REWRITE_LEADIN_RE = re.compile(
 
 
 def normalize_rewrite(text: str, character_name: str = "") -> str:
-    """Strip wrapper artifacts from an editor rewrite, deterministically.
+    """Strip code fences, lead-in labels, and speaker prefixes from an editor rewrite.
 
-    The rewrite replaces in-fiction text 1:1, so it must come back shaped like
-    the original: no code fences, no "Rewritten text:" lead-ins, no speaker
-    label. Conservative on purpose — wrapping quotes are left alone because a
-    companion line legitimately IS a quoted sentence.
+    Surrounding quotes are preserved because companion lines may be quoted speech.
     """
     t = text.strip()
     fence = re.match(r"^```[^\n]*\n(.*?)\n?```\s*$", t, re.S)
@@ -436,14 +376,15 @@ def audit_companion(
             )
         )
 
-    # Self-narration bloat: a long turn with no actual spoken line. Catches the
-    # "described my voice but never said anything" case. [observes] is exempt;
-    # short action-only beats are fine; quoted dialogue of any length is fine.
     stripped = text.strip()
     has_dialogue = any(q in text for q in ('"', "“", "”"))
     word_count = len(stripped.split())
-    if stripped and not stripped.lower().startswith("[observes") \
-            and not has_dialogue and word_count > _audit_cfg()["companion_bloat_words"]:
+    if (
+        stripped
+        and not stripped.lower().startswith("[observes")
+        and not has_dialogue
+        and word_count > _audit_cfg()["companion_bloat_words"]
+    ):
         violations.append(
             Violation(
                 "companion_bloat",
@@ -459,12 +400,6 @@ def audit_companion(
     return violations
 
 
-# --------------------------------------------------------------------------- #
-# AI-pattern style checks (apply to GM and companions alike)
-# --------------------------------------------------------------------------- #
-# The AI-tell word lists live in editable config files, NOT here — see
-# config/cliche_names.txt and config/cliche_diction.txt. The detection *logic*
-# (token/grammar regexes) stays in code; only the curated vocabulary is data.
 _NAME_TOKEN_RE = re.compile(r"\b([A-Z][a-z]{2,})\b")
 _EM_DASH = "—"
 
@@ -493,7 +428,6 @@ def _cliche_diction_re() -> re.Pattern | None:
     return _word_list_re("cliche_diction.txt")
 
 
-# Structural AI tells (logic, not vocabulary). Calibrated for fiction narration.
 _REVERSAL_RES = (
     re.compile(r"\bnot (?:just|only|merely)\b[^.?!\n]{0,50}?\bbut\b", re.I),
     re.compile(r"\b(?:it'?s not|it is not|isn'?t)\b[^.?!\n]{2,50}?,\s*it'?s\b", re.I),
@@ -507,7 +441,7 @@ _CALIBRATION_RE = re.compile(r"\b(it'?s worth noting|interestingly|notably)\b", 
 
 
 def audit_style(text: str) -> list[Violation]:
-    """Flag AI tells in generated text: cliché names, purple diction, em-dashes."""
+    """Flag cliche names, AI diction, structural tells, em-dash overuse, and register breaks."""
     violations: list[Violation] = []
     ac = _audit_cfg()
 
@@ -540,7 +474,6 @@ def audit_style(text: str) -> list[Violation]:
             )
         )
 
-    # Tier 2: fine alone, suspicious in clusters — flag 2+ distinct in one output.
     tier2_re = _word_list_re("cliche_tier2.txt")
     if tier2_re:
         hits = sorted({m.group(1).lower() for m in tier2_re.finditer(text)})
@@ -553,7 +486,6 @@ def audit_style(text: str) -> list[Violation]:
                 )
             )
 
-    # Tier 3: common words flagged only at saturation (vague praise, no specifics).
     tier3_re = _word_list_re("cliche_tier3.txt")
     if tier3_re:
         count = len(tier3_re.findall(text))
@@ -618,8 +550,6 @@ def audit_style(text: str) -> list[Violation]:
             )
         )
 
-    # Register break: modern/casual phrasing that breaks the period tone and
-    # reads as the player stepping out of character. One is enough to flag.
     register_re = _word_list_re("register_breaks.txt")
     if register_re:
         m = register_re.search(text)
@@ -639,16 +569,11 @@ def audit_style(text: str) -> list[Violation]:
 
 
 def duplicate_companion_line(text: str, prior_lines: list[str]) -> Violation | None:
-    """Flag a companion line that echoes another companion's line this beat.
-
-    Small models imitate preceding output instead of differentiating, producing
-    two near-identical lines. Compared on lowercase words with bracketed stage
-    directions stripped; threshold from models.yaml audit.duplicate_similarity.
-    """
+    """Flag a companion line whose similarity to a prior line meets audit.duplicate_similarity."""
     from difflib import SequenceMatcher
 
     def _norm(s: str) -> str:
-        s = re.sub(r"\[[^\]]*\]", " ", s)  # drop [stage directions]
+        s = re.sub(r"\[[^\]]*\]", " ", s)
         return " ".join(s.lower().split())
 
     threshold = _audit_cfg()["duplicate_similarity"]
@@ -678,7 +603,6 @@ def audit(
     companions: tuple[str, ...] = (),
     character_name: str = "",
 ) -> list[Violation]:
-    """Dispatch: GM vs companion rules, plus shared AI-style checks."""
     if label == "GM":
         base = audit_gm(text, protagonist_name=protagonist_name, companions=companions)
     else:

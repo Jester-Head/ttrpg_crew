@@ -144,7 +144,6 @@ def test_split_long_bounds_oversized_tables_and_single_lines(monkeypatch):
     assert "word0" in line_pieces[0]
     assert "word59" in line_pieces[-1]
 
-    # Short prefix followed by a limit-length token must advance cleanly.
     mixed = "hi " + ("x" * 120)
     mixed_pieces = knowledge._split_long(mixed)
     assert mixed_pieces == ["hi", "x" * 120]

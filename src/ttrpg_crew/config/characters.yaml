@@ -39,13 +39,11 @@ characters:
     examples:
       - '"You went on without me. ...It''s fine. You''ll tell me later. All of it."'
       - '"I don''t have a childhood. I have you lot. So no, I''m not waiting at camp."'
-    # Drives the deterministic speaker selector (game/speaker_policy.py).
     selection:
       talkativeness: 0.55
       expertise: [investigation, memory, social]
       triggers: [leave, alone, behind, together, split, apart, notice, remember]
-      # Disposition toward player approaches, -2..+2 (game/stance.py):
-      # <= -1 the companion pushes back; +2 they vocally back the player.
+      # Approach dispositions (-2..+2): <= -1 disagrees, >= 2 agrees.
       approaches: {scholarly: 2, stealthy: -1, aggressive: -1, compassionate: 1}
 
   sirra:

@@ -1,4 +1,4 @@
-# Companion tasks — task key from game_states.yaml in this directory
+# Companion task templates keyed by game_states.yaml.
 
 _defaults:
   description: >

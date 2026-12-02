@@ -1,6 +1,4 @@
-# Editor agent — a hidden line editor that fixes flagged output WITHOUT changing
-# what happened. Runs only when the auditor flags something (see beat_runner).
-# Ported from the old AutoGen editor_system.md.
+# Editor agent role, goal, and backstory templates (runs when the auditor flags output).
 
 base:
   role: >

@@ -1,8 +1,4 @@
-# Manager Agent — the hidden moderator (role / goal / backstory).
-# It never speaks in fiction. It decides who gets the spotlight next beat
-# and emits a ModeratorSelection (see game/schemas.py). Selection logic and
-# the output contract live in manager_task.yaml.
-# Rendered at runtime via prompt_loader.py.
+# Optional LLM moderator agent templates (used when TTRPG_LLM_MODERATOR is enabled).
 
 base:
   role: >
