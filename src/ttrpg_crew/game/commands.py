@@ -669,6 +669,49 @@ def _emit_combat_event(
         on_log(ev.log_record)
 
 
+def _finish_turn_batch(
+    encounter: CombatEncounter,
+    game_state: GameState,
+    events: list[CombatEvent],
+    *,
+    player_summary: str,
+    character_profiles: dict[str, dict[str, Any]] | None,
+    llm: Any,
+    completion_fn: CompletionFn | None,
+    rng: random.Random,
+    print_fn: Callable[[str], None],
+    record_fn: Callable[[CombatEvent], None],
+) -> CombatTurnOutcome:
+    if not check_combat_end(encounter, game_state):
+        encounter.advance_turn()
+        advance_non_player_turns(
+            encounter,
+            game_state,
+            character_profiles=character_profiles,
+            llm=llm,
+            completion_fn=completion_fn,
+            rng=rng,
+            on_event=record_fn,
+        )
+
+    end_state = check_combat_end(encounter, game_state)
+    defeat_note = ""
+    if end_state == "defeat":
+        defeat_note = apply_costly_defeat(game_state)
+        print_fn(f"\n[Costly Defeat] {defeat_note}")
+
+    summary = player_summary or "; ".join(e.summary for e in events) or "Combat continues."
+    return CombatTurnOutcome(
+        events=tuple(events),
+        combat_context=format_combat_context_for_gm(
+            encounter, game_state, events, defeat_note=defeat_note
+        ),
+        player_summary=summary,
+        ended=bool(end_state),
+        outcome=end_state,
+    )
+
+
 def run_combat_turn(
     encounter: CombatEncounter,
     game_state: GameState,
@@ -826,32 +869,17 @@ def run_combat_turn(
             awaiting_stunt=True,
         )
 
-    if not check_combat_end(encounter, game_state):
-        encounter.advance_turn()
-        advance_non_player_turns(
-            encounter,
-            game_state,
-            character_profiles=character_profiles,
-            llm=llm,
-            completion_fn=completion_fn,
-            rng=gen,
-            on_event=_record,
-        )
-
-    end_state = check_combat_end(encounter, game_state)
-    defeat_note = ""
-    if end_state == "defeat":
-        defeat_note = apply_costly_defeat(game_state)
-        print_fn(f"\n[Costly Defeat] {defeat_note}")
-
-    return CombatTurnOutcome(
-        events=tuple(events),
-        combat_context=format_combat_context_for_gm(
-            encounter, game_state, events, defeat_note=defeat_note
-        ),
+    return _finish_turn_batch(
+        encounter,
+        game_state,
+        events,
         player_summary=player_summary,
-        ended=bool(end_state),
-        outcome=end_state,
+        character_profiles=character_profiles,
+        llm=llm,
+        completion_fn=completion_fn,
+        rng=gen,
+        print_fn=print_fn,
+        record_fn=_record,
     )
 
 
@@ -874,30 +902,15 @@ def finish_combat_turn_after_stunt(
         events.append(ev)
         _emit_combat_event(ev, print_fn=print_fn, on_log=on_log)
 
-    if not check_combat_end(encounter, game_state):
-        encounter.advance_turn()
-        advance_non_player_turns(
-            encounter,
-            game_state,
-            character_profiles=character_profiles,
-            llm=llm,
-            completion_fn=completion_fn,
-            rng=gen,
-            on_event=_record,
-        )
-
-    end_state = check_combat_end(encounter, game_state)
-    defeat_note = ""
-    if end_state == "defeat":
-        defeat_note = apply_costly_defeat(game_state)
-        print_fn(f"\n[Costly Defeat] {defeat_note}")
-
-    return CombatTurnOutcome(
-        events=tuple(events),
-        combat_context=format_combat_context_for_gm(
-            encounter, game_state, events, defeat_note=defeat_note
-        ),
-        player_summary="; ".join(e.summary for e in events) or "Combat continues.",
-        ended=bool(end_state),
-        outcome=end_state,
+    return _finish_turn_batch(
+        encounter,
+        game_state,
+        events,
+        player_summary="",
+        character_profiles=character_profiles,
+        llm=llm,
+        completion_fn=completion_fn,
+        rng=gen,
+        print_fn=print_fn,
+        record_fn=_record,
     )

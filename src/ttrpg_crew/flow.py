@@ -77,10 +77,8 @@ class TTRPGFlow:
         protagonist_name: str = "Player",
         debug: bool = False,
         use_llm_moderator: bool = False,
-        use_direct_companions: bool = True,
     ) -> None:
         self.use_llm_moderator = use_llm_moderator
-        self.use_direct_companions = use_direct_companions
         self.debug = debug
         self.tier = tier
         self.llm = llm
@@ -247,8 +245,6 @@ class TTRPGFlow:
                 "manager",
                 manager_vars,
                 tier=self.tier,
-                llm=self.manager_llm,
-                verbose=self.debug,
             )
             task_config = load_task_for_game_state(
                 "manager",
@@ -337,18 +333,14 @@ class TTRPGFlow:
             "gm",
             common_vars,
             tier=self.tier,
-            llm=self.llm,
             tools=gm_tools,
             tool_handlers=gm_handlers,
-            verbose=self.debug,
         )
         companion_agents = {
             speaker_id: build_agent(
                 "companion",
                 companion_prompt_vars[speaker_id],
                 tier=self.tier,
-                llm=self.llm,
-                verbose=self.debug,
             )
             for speaker_id in selection.selected_speakers
         }
@@ -362,7 +354,6 @@ class TTRPGFlow:
             companion_llm=self.companion_llm,
             editor_llm=self.editor_llm,
             debug=self.debug,
-            direct_companions=self.use_direct_companions,
         )
 
         beat_intent = classify_intent(
@@ -381,26 +372,12 @@ class TTRPGFlow:
         beat_call_start = time.perf_counter()
         result = runner.run_beat(
             game_state_name=self.game_state.scene_type,
-            campaign_premise=common_vars["campaign_premise"],
-            protagonist=common_vars["protagonist"],
-            cast=common_vars["cast"],
-            name_pool=common_vars["name_pool"],
-            style_cues=common_vars["style_cues"],
-            scene_context=common_vars["scene_context"],
-            scene_memory=common_vars["scene_memory"],
-            recent_story=common_vars["recent_story"],
-            player_input=player_input,
-            campaign_notes=common_vars["campaign_notes"],
-            session_recap=common_vars["session_recap"],
-            combat_state=common_vars["combat_state"],
-            party_members=common_vars["party_members"],
-            protagonist_name=self.protagonist_name,
+            common_vars=common_vars,
             selected_speakers=selection.selected_speakers,
             gm_intent=selection.gm_intent,
             gm_should_frame_first=selection.gm_should_frame_first,
             beat_intent=beat_intent,
             stance_hints=stance_hints,
-            roll_resolution=roll_resolution,
             on_segment=on_segment,
         )
         beat_secs = time.perf_counter() - beat_call_start

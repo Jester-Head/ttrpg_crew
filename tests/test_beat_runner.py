@@ -42,7 +42,6 @@ def _make_runner(monkeypatch, *, calls: list[str], edits: list[str]):
         gm_agent=_StubAgent(),
         companion_agents={"ally_a": _StubAgent(), "ally_b": _StubAgent()},
         companion_prompt_vars=_prompt_vars(),
-        direct_companions=True,
         auto_retry=True,
     )
     monkeypatch.setattr(runner, "_edit_output", lambda *args, **kwargs: next(edit_iter))
@@ -52,15 +51,17 @@ def _make_runner(monkeypatch, *, calls: list[str], edits: list[str]):
 def _run_companions(runner, speakers: list[str]) -> Beat:
     return runner.run_beat(
         game_state_name="narrative",
-        campaign_premise="",
-        scene_context="Dock",
-        recent_story="",
-        player_input="I check the crate.",
-        campaign_notes="",
-        session_recap="",
-        combat_state="",
-        party_members="Alice Mercer, Bob Vance",
-        protagonist_name="Clara Stone",
+        common_vars={
+            "campaign_premise": "",
+            "scene_context": "Dock",
+            "recent_story": "",
+            "player_input": "I check the crate.",
+            "campaign_notes": "",
+            "session_recap": "",
+            "combat_state": "",
+            "party_members": "Alice Mercer, Bob Vance",
+            "protagonist_name": "Clara Stone",
+        },
         selected_speakers=speakers,
         gm_intent="",
         gm_should_frame_first=False,
@@ -219,15 +220,17 @@ def test_editor_cannot_drop_roll_or_combat_tags(monkeypatch):
     )
     beat = runner.run_beat(
         game_state_name="narrative",
-        campaign_premise="",
-        scene_context="Dock",
-        recent_story="",
-        player_input="I slip past.",
-        campaign_notes="",
-        session_recap="",
-        combat_state="",
-        party_members="Alice Mercer, Bob Vance",
-        protagonist_name="Clara Stone",
+        common_vars={
+            "campaign_premise": "",
+            "scene_context": "Dock",
+            "recent_story": "",
+            "player_input": "I slip past.",
+            "campaign_notes": "",
+            "session_recap": "",
+            "combat_state": "",
+            "party_members": "Alice Mercer, Bob Vance",
+            "protagonist_name": "Clara Stone",
+        },
         selected_speakers=[],
         gm_intent="",
         gm_should_frame_first=True,
@@ -370,3 +373,129 @@ def test_grounding_lore_skips_srd_only_retrieval(monkeypatch):
 
     assert flow._grounding_lore(player_input="I check the alley.") == ""
     assert called is False
+
+
+def test_chat_and_run_completion_do_not_retry_transient_errors(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    import pytest
+    from ttrpg_crew.services import llm_call
+
+    chat_calls = 0
+
+    def _timeout(**kw):
+        nonlocal chat_calls
+        chat_calls += 1
+        raise TimeoutError("request timed out")
+
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(completion=_timeout))
+    with pytest.raises(TimeoutError):
+        llm_call.chat_completion(
+            llm_call.LLMConfig(model="openai/test", reasoning_effort="none"),
+            [{"role": "user", "content": "hi"}],
+        )
+    assert chat_calls == 1
+
+    run_calls = 0
+
+    def _conn_refused(llm, messages, **extra):
+        nonlocal run_calls
+        run_calls += 1
+        raise ConnectionError("connection refused")
+
+    monkeypatch.setattr(llm_call, "chat_completion", _conn_refused)
+    with pytest.raises(ConnectionError):
+        llm_call.run_completion(
+            llm_call.LLMConfig(model="openai/test"),
+            "sys",
+            "usr",
+            tools=[{"type": "function", "function": {"name": "search_world_knowledge"}}],
+            tool_handlers={"search_world_knowledge": lambda query="": "ok"},
+        )
+    assert run_calls == 1
+
+
+def test_run_completion_tool_ids_non_dict_args_cap_and_truncation(monkeypatch):
+    from types import SimpleNamespace
+    from ttrpg_crew.services import llm_call
+
+    captured_messages: list[dict] = []
+    call_n = 0
+
+    def _fake_chat(llm, messages, **extra):
+        nonlocal call_n
+        call_n += 1
+        if call_n == 1:
+            tcs = [
+                SimpleNamespace(id="", function=SimpleNamespace(name="big", arguments="[1, 2]")),
+                SimpleNamespace(id="", function=SimpleNamespace(name="big", arguments="null")),
+                SimpleNamespace(id="", function=SimpleNamespace(name="big", arguments="{}")),
+                SimpleNamespace(id="", function=SimpleNamespace(name="big", arguments="{}")),
+                SimpleNamespace(id="", function=SimpleNamespace(name="big", arguments="{}")),
+            ]
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=tcs))],
+                usage=None,
+            )
+        captured_messages.extend(messages)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Done.", tool_calls=[]))],
+            usage=None,
+        )
+
+    monkeypatch.setattr(llm_call, "chat_completion", _fake_chat)
+    res = llm_call.run_completion(
+        llm_call.LLMConfig(model="openai/test"),
+        "sys",
+        "usr",
+        tools=[{"type": "function", "function": {"name": "big"}}],
+        tool_handlers={"big": lambda: "x" * 5000},
+    )
+    assert res.text == "Done."
+    assert res.tool_calls == llm_call.MAX_TOOL_CALLS_PER_ROUND
+
+    assistant_msg = next(m for m in captured_messages if m.get("role") == "assistant")
+    tool_msgs = [m for m in captured_messages if m.get("role") == "tool"]
+    expected_ids = [tc["id"] for tc in assistant_msg["tool_calls"]]
+    assert expected_ids == ["call_0", "call_1", "call_2"]
+    assert [m["tool_call_id"] for m in tool_msgs] == expected_ids
+    assert all(m["content"].endswith("... [truncated]") for m in tool_msgs)
+    assert all(len(m["content"]) == llm_call.MAX_TOOL_OUTPUT_CHARS + len("... [truncated]") for m in tool_msgs)
+
+
+def test_directives_falls_back_on_malformed_template(monkeypatch):
+    from ttrpg_crew.prompts import directives
+
+    monkeypatch.setattr(directives, "load_yaml_config", lambda path: {"respond_now": "Broken {name"})
+    rendered = directives.directive("respond_now", name="Alice")
+    assert "Alice" in rendered
+    assert "Respond now as Alice" in rendered
+
+
+def test_main_get_json_rejects_non_http_schemes(monkeypatch):
+    import urllib.request
+    from ttrpg_crew import main
+
+    opened = False
+
+    def _fail_open(*args, **kwargs):
+        nonlocal opened
+        opened = True
+        raise AssertionError("urlopen must not be called for non-http schemes")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fail_open)
+    assert main._get_json("file:///etc/passwd") is None
+    assert main._get_json("ftp://example.com/models") is None
+    assert main._get_json("http://") is None
+    assert opened is False
+
+
+def test_prompt_loader_raises_explicit_errors():
+    import pytest
+    from ttrpg_crew.prompts import prompt_loader
+
+    with pytest.raises(FileNotFoundError):
+        prompt_loader.load_agent_config("does_not_exist.yaml", {})
+
+    with pytest.raises(ValueError):
+        prompt_loader.load_task_config("gm_tasks.yaml", {}, task_key="no_such_key")

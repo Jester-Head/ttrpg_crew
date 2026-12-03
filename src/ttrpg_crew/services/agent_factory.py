@@ -18,6 +18,27 @@ _AGENT_FILES: dict[AgentType, str] = {
 }
 
 
+def format_system_prompt(agent: Any) -> str:
+    """Combine role, goal, and backstory from an AgentProfile or duck-typed stub."""
+    if isinstance(agent, AgentProfile):
+        role, goal, backstory = agent.role, agent.goal, agent.backstory
+    elif hasattr(agent, "format_system_prompt"):
+        return str(agent.format_system_prompt())
+    else:
+        role = getattr(agent, "role", "") or ""
+        goal = getattr(agent, "goal", "") or ""
+        backstory = getattr(agent, "backstory", "") or ""
+    return "\n\n".join(
+        part
+        for part in (
+            role.strip(),
+            ("Your goal: " + goal.strip()) if goal.strip() else "",
+            backstory.strip(),
+        )
+        if part
+    )
+
+
 @dataclass(frozen=True)
 class AgentProfile:
     """Rendered persona prompt and optional tool bindings for one role."""
@@ -25,20 +46,11 @@ class AgentProfile:
     role: str
     goal: str
     backstory: str
-    llm: Any = None
     tools: tuple[dict[str, Any], ...] = ()
     tool_handlers: dict[str, ToolHandler] = field(default_factory=dict)
 
     def format_system_prompt(self) -> str:
-        return "\n\n".join(
-            part
-            for part in (
-                (self.role or "").strip(),
-                ("Your goal: " + self.goal.strip()) if (self.goal or "").strip() else "",
-                (self.backstory or "").strip(),
-            )
-            if part
-        )
+        return format_system_prompt(self)
 
 
 def build_agent(
@@ -46,9 +58,6 @@ def build_agent(
     variables: dict[str, Any],
     *,
     tier: str | None = None,
-    llm: Any = None,
-    verbose: bool = True,
-    allow_delegation: bool = False,
     tools: list[dict[str, Any]] | None = None,
     tool_handlers: dict[str, ToolHandler] | None = None,
 ) -> AgentProfile:
@@ -59,7 +68,6 @@ def build_agent(
         role=config["role"],
         goal=config["goal"],
         backstory=config["backstory"],
-        llm=llm,
         tools=tuple(tools or ()),
         tool_handlers=dict(tool_handlers or {}),
     )

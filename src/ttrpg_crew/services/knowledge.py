@@ -170,34 +170,23 @@ def sample_style_cues(per_category: int | None = None) -> str:
 
 
 def load_campaign_frame() -> dict[str, Any]:
-    import yaml
-
     path = _knowledge_dir() / "campaign" / "frame.yaml"
-    if not path.is_file():
-        return {}
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return data if isinstance(data, dict) else {}
+    return load_yaml_config(path) if path.is_file() else {}
 
 
 def load_campaign_cast() -> list[dict[str, Any]]:
-    import yaml
-
     path = _knowledge_dir() / "campaign" / "cast.yaml"
     if not path.is_file():
         return []
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    cast = data.get("cast") if isinstance(data, dict) else None
+    cast = load_yaml_config(path).get("cast")
     return [m for m in cast if isinstance(m, dict)] if isinstance(cast, list) else []
 
 
 def load_adversaries() -> dict[str, dict[str, Any]]:
-    import yaml
-
     path = _knowledge_dir() / "campaign" / "adversaries.yaml"
     if not path.is_file():
         return {}
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    adversaries = data.get("adversaries") if isinstance(data, dict) else None
+    adversaries = load_yaml_config(path).get("adversaries")
     return (
         {str(k): v for k, v in adversaries.items() if isinstance(v, dict)}
         if isinstance(adversaries, dict)
@@ -235,14 +224,8 @@ def format_cast(cast: list[dict[str, Any]]) -> str:
 
 
 def load_player_character() -> dict[str, Any]:
-    import yaml
-
     path = _CONFIG_DIR / "player_character.yaml"
-    if not path.is_file():
-        return {}
-    with path.open(encoding="utf-8") as handle:
-        data = yaml.safe_load(handle)
-    return data if isinstance(data, dict) else {}
+    return load_yaml_config(path) if path.is_file() else {}
 
 
 def format_protagonist(pc: dict[str, Any]) -> str:

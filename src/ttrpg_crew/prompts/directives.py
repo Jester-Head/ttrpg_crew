@@ -20,7 +20,6 @@ _DEFAULTS: dict[str, str] = {
     "action": "- The player took an action; react to it, don't narrate it.",
     "situation": "- Situation: {situations}.",
     "also_speaking": "- Also speaking this beat: {others}.",
-    "already_said": "- Already said this beat:",
     "anti_echo": (
         "- Do NOT repeat, echo, or paraphrase anyone else's line or mannerisms. "
         "Say only what {name} would say, or [observes]."
@@ -57,5 +56,5 @@ def directive(key: str, **fields: str) -> str:
         return ""
     try:
         return template.format(**fields)
-    except (KeyError, IndexError):
+    except (KeyError, IndexError, ValueError):
         return _DEFAULTS.get(key, "").format(**fields)

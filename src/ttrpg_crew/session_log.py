@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 from datetime import datetime
 import json
 from pathlib import Path
@@ -124,3 +125,19 @@ def log_resolution(record: dict[str, Any]) -> None:
     except TypeError:
         line = json.dumps(entry, ensure_ascii=False, default=str)
     _emit(_rolls, line)
+
+
+def _close_all() -> None:
+    global _clean, _debug, _rolls
+    for handle in (_clean, _debug, _rolls):
+        if handle is not None:
+            try:
+                handle.close()
+            except Exception:
+                pass
+    _clean = None
+    _debug = None
+    _rolls = None
+
+
+atexit.register(_close_all)

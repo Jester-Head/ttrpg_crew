@@ -7,7 +7,8 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
-from jinja2 import Environment, StrictUndefined
+from jinja2 import StrictUndefined
+from jinja2.sandbox import SandboxedEnvironment
 
 from ttrpg_crew.config_loader import load_yaml_config
 
@@ -21,15 +22,17 @@ _TASK_FILES: dict[AgentRole, str] = {
     "manager": "manager_task.yaml",
 }
 
-_JINJA_ENV = Environment(undefined=StrictUndefined, autoescape=False)
+_JINJA_ENV = SandboxedEnvironment(undefined=StrictUndefined, autoescape=False)
 
 _RESERVED_TASK_DOC_KEYS = frozenset({"_defaults", "model_tiers", "base"})
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
-    assert path.is_file(), f"Prompt file not found: {path}"
+    if not path.is_file():
+        raise FileNotFoundError(f"Prompt file not found: {path}")
     data = load_yaml_config(path)
-    assert data, f"Expected non-empty mapping in {path}"
+    if not data:
+        raise ValueError(f"Expected non-empty mapping in {path}")
     return data
 
 
@@ -91,20 +94,23 @@ def _build_merged_task_fields(
 ) -> dict[str, str | None]:
     resolved_key = _normalize_task_key(doc, task_key)
 
-    assert resolved_key in doc, (
-        f"Task key '{task_key}' resolved to '{resolved_key}', "
-        f"but it was not found in task YAML "
-        f"(available: {list_task_keys_from_doc(doc)})"
-    )
+    if resolved_key not in doc:
+        raise ValueError(
+            f"Task key '{task_key}' resolved to '{resolved_key}', "
+            f"but it was not found in task YAML "
+            f"(available: {list_task_keys_from_doc(doc)})"
+        )
 
     task_block = doc[resolved_key]
-    assert isinstance(task_block, dict), (
-        f"Task key '{resolved_key}' must be a mapping "
-        f"(available: {list_task_keys_from_doc(doc)})"
-    )
+    if not isinstance(task_block, dict):
+        raise ValueError(
+            f"Task key '{resolved_key}' must be a mapping "
+            f"(available: {list_task_keys_from_doc(doc)})"
+        )
 
     defaults = doc.get("_defaults", {})
-    assert isinstance(defaults, dict), "_defaults must be a mapping when present"
+    if not isinstance(defaults, dict):
+        raise ValueError("_defaults must be a mapping when present")
 
     merged: dict[str, str | None] = {}
     for field in ("description", "expected_output"):
@@ -157,7 +163,8 @@ def resolve_tier_for_model(model_id: str | None) -> str:
     """Select a prompt tier from models.yaml overrides, parameter size, or default_tier."""
     models = load_models_config()
     default_tier = models.get("default_tier", "large")
-    assert isinstance(default_tier, str), "default_tier must be a string"
+    if not isinstance(default_tier, str):
+        raise ValueError("default_tier must be a string")
 
     if not model_id:
         return default_tier
@@ -194,7 +201,8 @@ def resolve_model_tier(*, tier: str | None = None) -> str:
 
     models = load_models_config()
     default_tier = models.get("default_tier", "large")
-    assert isinstance(default_tier, str), "default_tier must be a string"
+    if not isinstance(default_tier, str):
+        raise ValueError("default_tier must be a string")
     return default_tier
 
 
@@ -202,14 +210,16 @@ def resolve_task_key(agent_role: AgentRole, game_state: str) -> str:
     """Map a runtime game_state name to a task key using game_states.yaml."""
     config = load_game_states_config()
     role_block = config.get(agent_role, {})
-    assert isinstance(role_block, dict), f"game_states.yaml missing '{agent_role}'"
+    if not isinstance(role_block, dict):
+        raise ValueError(f"game_states.yaml missing '{agent_role}'")
 
     mapped = role_block.get(game_state)
     if isinstance(mapped, str):
         return mapped
 
     default_task = config.get("default_task", "narrative")
-    assert isinstance(default_task, str), "default_task must be a string"
+    if not isinstance(default_task, str):
+        raise ValueError("default_task must be a string")
     return default_task
 
 
@@ -223,7 +233,8 @@ def load_agent_config(
     path = _PROMPT_CONFIG_DIR / agent_file
     doc = _read_yaml(path)
     base = doc.get("base", {})
-    assert isinstance(base, dict), "agent yaml must define base:"
+    if not isinstance(base, dict):
+        raise ValueError("agent yaml must define base:")
 
     resolved_tier = resolve_model_tier(tier=tier)
 
@@ -258,7 +269,8 @@ def load_task_config(
     for key in ("description", "expected_output"):
         if merged_fields.get(key):
             result[key] = _render_template(str(merged_fields[key]), variables)
-    assert result, f"No task fields rendered for {task_file} key={task_key}"
+    if not result:
+        raise ValueError(f"No task fields rendered for {task_file} key={task_key}")
     return result
 
 

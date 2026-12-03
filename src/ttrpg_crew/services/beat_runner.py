@@ -21,26 +21,8 @@ from ttrpg_crew.game.validator import (
 from ttrpg_crew.prompts.directives import directive
 from ttrpg_crew.prompts.prompt_loader import load_task_config, load_task_for_game_state
 from ttrpg_crew.services import direct_companions
-from ttrpg_crew.services.agent_factory import build_agent
+from ttrpg_crew.services.agent_factory import build_agent, format_system_prompt
 from ttrpg_crew.services.llm_call import run_completion
-
-
-def _system_prompt(agent: Any) -> str:
-    if hasattr(agent, "format_system_prompt"):
-        return agent.format_system_prompt()
-    return "\n\n".join(
-        part
-        for part in (
-            (getattr(agent, "role", "") or "").strip(),
-            (
-                "Your goal: " + getattr(agent, "goal", "").strip()
-                if (getattr(agent, "goal", "") or "").strip()
-                else ""
-            ),
-            (getattr(agent, "backstory", "") or "").strip(),
-        )
-        if part
-    )
 
 
 def _task_user_prompt(task_config: dict[str, Any]) -> str:
@@ -64,7 +46,6 @@ class PromptBackedBeatRunner:
         editor_llm: Any = None,
         auto_retry: bool = True,
         debug: bool = False,
-        direct_companions: bool = True,
     ):
         self.gm_agent = gm_agent
         self.companion_agents = companion_agents
@@ -75,61 +56,42 @@ class PromptBackedBeatRunner:
         self.editor_llm = editor_llm if editor_llm is not None else llm
         self.auto_retry = auto_retry
         self.debug = debug
-        self.direct_companions = direct_companions
 
     def run_beat(
         self,
         *,
         game_state_name: str,
-        campaign_premise: str,
-        protagonist: str = "",
-        cast: str = "",
-        name_pool: str = "",
-        style_cues: str = "",
-        scene_context: str,
-        recent_story: str,
-        player_input: str,
-        scene_memory: str = "",
-        campaign_notes: str,
-        session_recap: str,
-        combat_state: str,
-        party_members: str,
-        protagonist_name: str = "Player",
+        common_vars: dict[str, Any],
         selected_speakers: list[str],
         gm_intent: str,
         gm_should_frame_first: bool = True,
         beat_intent: BeatIntent | None = None,
         stance_hints: dict[str, str] | None = None,
-        roll_resolution: str = "",
         on_segment: Callable[[BeatSegment], None] | None = None,
     ) -> Beat:
         stance_hints = stance_hints or {}
         timings: list[tuple[str, float]] = []
 
+        player_input = str(common_vars.get("player_input") or "")
+        protagonist_name = str(common_vars.get("protagonist_name") or "Player")
         companions_speaking = ", ".join(
             str(self.companion_prompt_vars.get(sid, {}).get("character_name", sid))
             for sid in selected_speakers
         )
 
-        common_vars = {
-            "campaign_premise": campaign_premise,
-            "protagonist": protagonist,
-            "cast": cast,
-            "name_pool": name_pool,
-            "style_cues": style_cues,
-            "scene_context": scene_context,
-            "scene_memory": scene_memory,
-            "recent_story": recent_story,
-            "player_input": player_input,
-            "campaign_notes": campaign_notes,
-            "session_recap": session_recap,
-            "combat_state": combat_state,
-            "party_members": party_members,
+        beat_vars = {
+            "protagonist": "",
+            "cast": "",
+            "name_pool": "",
+            "style_cues": "",
+            "scene_memory": "",
+            "roll_resolution": "",
+            **common_vars,
             "protagonist_name": protagonist_name,
+            "player_input": player_input,
             "selected_speakers": selected_speakers,
             "companions_speaking": companions_speaking,
             "gm_intent": gm_intent,
-            "roll_resolution": roll_resolution,
         }
 
         companion_names = tuple(
@@ -146,11 +108,11 @@ class PromptBackedBeatRunner:
         if gm_should_frame_first:
             gm_task_config = load_task_for_game_state(
                 "gm",
-                common_vars,
+                beat_vars,
                 game_state_name,
                 tier=self.tier,
             )
-            gm_system = _system_prompt(self.gm_agent)
+            gm_system = format_system_prompt(self.gm_agent)
             gm_user = _task_user_prompt(gm_task_config)
             gm_tools = list(getattr(self.gm_agent, "tools", ()) or ())
             gm_handlers = getattr(self.gm_agent, "tool_handlers", None) or None
@@ -186,7 +148,7 @@ class PromptBackedBeatRunner:
 
         for speaker_id in selected_speakers:
             merged_vars = {
-                **common_vars,
+                **beat_vars,
                 **self.companion_prompt_vars[speaker_id],
                 "party_members": self._party_for(speaker_id, protagonist_name),
                 "beat_directives": self._beat_directives(
@@ -461,8 +423,6 @@ class PromptBackedBeatRunner:
             "editor",
             editor_vars,
             tier=self.tier,
-            llm=self.editor_llm,
-            verbose=self.debug,
         )
         task_config = load_task_config(
             "editor_task.yaml",

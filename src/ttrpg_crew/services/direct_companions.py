@@ -6,6 +6,7 @@ from typing import Any
 
 from ttrpg_crew.prompts.directives import directive
 from ttrpg_crew.prompts.prompt_loader import load_task_for_game_state
+from ttrpg_crew.services.agent_factory import format_system_prompt
 from ttrpg_crew.services.llm_call import run_completion
 
 
@@ -28,22 +29,7 @@ def companion_messages(
     render_vars = {**merged_vars, "beat_directives": ""}
     cfg = load_task_for_game_state("companion", render_vars, game_state_name, tier=tier)
 
-    if hasattr(agent, "format_system_prompt"):
-        system = agent.format_system_prompt()
-    else:
-        system = "\n\n".join(
-            part
-            for part in (
-                (getattr(agent, "role", "") or "").strip(),
-                (
-                    "Your goal: " + getattr(agent, "goal", "").strip()
-                    if (getattr(agent, "goal", "") or "").strip()
-                    else ""
-                ),
-                (getattr(agent, "backstory", "") or "").strip(),
-            )
-            if part
-        )
+    system = format_system_prompt(agent)
 
     user_parts: list[str] = [cfg["description"].strip()]
     if (cfg.get("expected_output") or "").strip():
@@ -57,8 +43,8 @@ def companion_messages(
 
 
 def companion_call(
-    llm: Any, system: str, user: str, *, prefill: str = "", debug: bool = False
+    llm: Any, system: str, user: str, *, debug: bool = False
 ) -> tuple[str, float, Any, Any]:
     """Run one companion chat completion and return (text, secs, prompt_tokens, completion_tokens)."""
-    res = run_completion(llm, system, user, prefill=prefill, debug=debug)
+    res = run_completion(llm, system, user, debug=debug)
     return res.text, res.secs, res.prompt_tokens, res.completion_tokens

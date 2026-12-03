@@ -20,6 +20,36 @@ _SAMPLING_ATTRS = (
 
 ToolHandler = Callable[..., str]
 
+MAX_TOOL_CALLS_PER_ROUND = 3
+MAX_TOOL_OUTPUT_CHARS = 4000
+
+
+def _is_unsupported_param_error(exc: Exception) -> bool:
+    """Return True when exc looks like a rejected request parameter rather than a transient failure."""
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+        return False
+    mro_names = " ".join(cls.__name__.lower() for cls in type(exc).__mro__)
+    if any(tok in mro_names for tok in ("timeout", "connection", "ratelimit", "serviceunavailable", "authentication")):
+        return False
+    if any(tok in mro_names for tok in ("badrequest", "unsupportedparams", "unprocessableentity")):
+        return True
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status in (400, 422)
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "unsupported",
+            "unknown parameter",
+            "unrecognized",
+            "extra_forbidden",
+            "invalid_request_error",
+            "not supported",
+            "unexpected keyword",
+        )
+    )
+
 
 @dataclass(frozen=True)
 class LLMConfig:
@@ -69,8 +99,8 @@ def chat_completion(llm: Any, messages: list[dict[str, Any]], **extra: Any) -> A
             messages=messages,
             **params,
         )
-    except Exception:
-        if "reasoning_effort" not in params:
+    except Exception as exc:
+        if "reasoning_effort" not in params or not _is_unsupported_param_error(exc):
             raise
         fallback = {k: v for k, v in params.items() if k != "reasoning_effort"}
         return litellm.completion(
@@ -93,22 +123,32 @@ def _extract_usage(resp: Any) -> tuple[int, int, int]:
     return pt, ct, cached
 
 
-def _exec_tool_call(call: Any, handlers: dict[str, ToolHandler]) -> tuple[str, str]:
-    call_id = str(getattr(call, "id", "") or "call_0")
+def _exec_tool_call(
+    call: Any,
+    handlers: dict[str, ToolHandler],
+    *,
+    call_id: str | None = None,
+    max_output_chars: int = MAX_TOOL_OUTPUT_CHARS,
+) -> tuple[str, str]:
+    resolved_id = call_id if call_id is not None else str(getattr(call, "id", "") or "call_0")
     fn = getattr(call, "function", None)
     name = str(getattr(fn, "name", "") or "")
     raw_args = getattr(fn, "arguments", "") or "{}"
     handler = handlers.get(name)
     if handler is None:
-        return call_id, f"Unknown tool: {name}"
+        return resolved_id, f"Unknown tool: {name}"
     try:
-        kwargs = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+        parsed = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
     except (ValueError, TypeError):
-        kwargs = {}
+        parsed = {}
+    kwargs = parsed if isinstance(parsed, dict) else {}
     try:
-        return call_id, str(handler(**kwargs))
+        text = str(handler(**kwargs))
     except Exception as exc:
-        return call_id, f"Tool {name} failed: {exc}"
+        return resolved_id, f"Tool {name} failed: {exc}"
+    if max_output_chars > 0 and len(text) > max_output_chars:
+        text = text[:max_output_chars] + "... [truncated]"
+    return resolved_id, text
 
 
 def run_completion(
@@ -119,7 +159,6 @@ def run_completion(
     tools: list[dict[str, Any]] | None = None,
     tool_handlers: dict[str, ToolHandler] | None = None,
     max_tool_rounds: int = 2,
-    prefill: str = "",
     debug: bool = False,
 ) -> CompletionResult:
     """Run a chat completion with optional native OpenAI-style tool-calling loop."""
@@ -134,22 +173,6 @@ def run_completion(
     used_tools = 0
     active_tools = list(tools) if (tools and tool_handlers) else []
 
-    if prefill and not active_tools:
-        try:
-            resp = chat_completion(llm, messages + [{"role": "assistant", "content": prefill}])
-            content = (resp.choices[0].message.content or "").strip()
-            if content:
-                pt, ct, cached = _extract_usage(resp)
-                return CompletionResult(
-                    text=(prefill + content).strip(),
-                    secs=time.perf_counter() - start,
-                    prompt_tokens=pt or None,
-                    completion_tokens=ct or None,
-                    cached_prompt_tokens=cached or None,
-                )
-        except Exception:
-            pass
-
     rounds = max(0, int(max_tool_rounds)) if active_tools else 0
     for step in range(rounds + 1):
         allow_tools = bool(active_tools) and step < rounds
@@ -157,7 +180,7 @@ def run_completion(
         try:
             resp = chat_completion(llm, messages, **extra)
         except Exception as exc:
-            if allow_tools:
+            if allow_tools and _is_unsupported_param_error(exc):
                 if debug:
                     print(f"[llm] tool calling unsupported ({exc}); retrying without tools")
                 active_tools = []
@@ -171,27 +194,32 @@ def run_completion(
         total_cached += cached
 
         msg = resp.choices[0].message
-        tool_calls = getattr(msg, "tool_calls", None) or []
+        raw_tool_calls = getattr(msg, "tool_calls", None) or []
+        tool_calls = list(raw_tool_calls)[:MAX_TOOL_CALLS_PER_ROUND]
         if allow_tools and tool_calls and tool_handlers:
+            resolved_ids = [
+                str(getattr(tc, "id", "") or f"call_{i}")
+                for i, tc in enumerate(tool_calls)
+            ]
             assistant_msg: dict[str, Any] = {
                 "role": "assistant",
                 "content": msg.content or "",
                 "tool_calls": [
                     {
-                        "id": str(getattr(tc, "id", "") or f"call_{i}"),
+                        "id": call_id,
                         "type": "function",
                         "function": {
-                            "name": str(getattr(tc.function, "name", "")),
-                            "arguments": str(getattr(tc.function, "arguments", "") or "{}"),
+                            "name": str(getattr(getattr(tc, "function", None), "name", "") or ""),
+                            "arguments": str(getattr(getattr(tc, "function", None), "arguments", "") or "{}"),
                         },
                     }
-                    for i, tc in enumerate(tool_calls)
+                    for call_id, tc in zip(resolved_ids, tool_calls)
                 ],
             }
             messages.append(assistant_msg)
-            for tc in tool_calls:
+            for call_id, tc in zip(resolved_ids, tool_calls):
                 used_tools += 1
-                call_id, output = _exec_tool_call(tc, tool_handlers)
+                _, output = _exec_tool_call(tc, tool_handlers, call_id=call_id)
                 messages.append(
                     {
                         "role": "tool",
@@ -237,8 +265,10 @@ def json_completion(
         try:
             resp = chat_completion(llm, messages, **extra)
             text = (resp.choices[0].message.content or "").strip()
-        except Exception:
-            continue
+        except Exception as exc:
+            if extra and _is_unsupported_param_error(exc):
+                continue
+            return ""
         if text:
             return text
     return ""

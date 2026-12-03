@@ -12,7 +12,6 @@ situation: "- Situation: {situations}."
 
 # Placeholders: {others}, {name}
 also_speaking: "- Also speaking this beat: {others}."
-already_said: "- Already said this beat:"
 anti_echo: "- Do NOT repeat, echo, or paraphrase anyone else's line or mannerisms. Say only what {name} would say, or [observes]."
 
 # Placeholder: {approach}
