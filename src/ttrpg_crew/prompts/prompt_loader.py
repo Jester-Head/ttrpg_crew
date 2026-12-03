@@ -87,47 +87,71 @@ def _get_tier_field_override(
     return _concat_field(*parts)
 
 
-def _build_merged_task_fields(
+def _build_split_task_fields(
     doc: dict[str, Any],
     task_key: str,
     tier: str,
-) -> dict[str, str | None]:
+) -> tuple[str | None, str | None, str | None]:
+    """Return (static_defaults_desc, task_desc, expected_output) for a task and tier."""
     resolved_key = _normalize_task_key(doc, task_key)
-
     if resolved_key not in doc:
         raise ValueError(
             f"Task key '{task_key}' resolved to '{resolved_key}', "
             f"but it was not found in task YAML "
             f"(available: {list_task_keys_from_doc(doc)})"
         )
-
     task_block = doc[resolved_key]
     if not isinstance(task_block, dict):
         raise ValueError(
             f"Task key '{resolved_key}' must be a mapping "
             f"(available: {list_task_keys_from_doc(doc)})"
         )
-
     defaults = doc.get("_defaults", {})
     if not isinstance(defaults, dict):
         raise ValueError("_defaults must be a mapping when present")
 
-    merged: dict[str, str | None] = {}
-    for field in ("description", "expected_output"):
-        base_text = _concat_field(defaults.get(field), task_block.get(field))
-        tier_override = _get_tier_field_override(doc, tier, resolved_key, field)
+    tier_block = doc.get("model_tiers", {}).get(tier, {})
+    static_desc: str | None = None
+    task_desc: str | None = None
 
-        if tier_override is not None:
-            merged[field] = tier_override
-        else:
-            tier_override_alias = _get_tier_field_override(
-                doc, tier, task_key, field
-            )
-            merged[field] = (
-                tier_override_alias if tier_override_alias is not None else base_text
-            )
+    if isinstance(tier_block, dict):
+        tier_defaults = tier_block.get("_defaults", {})
+        t_def = tier_defaults.get("description") if isinstance(tier_defaults, dict) else None
+        t_task_block = tier_block.get(resolved_key)
+        if not isinstance(t_task_block, dict):
+            t_task_block = tier_block.get(task_key)
+        t_task = t_task_block.get("description") if isinstance(t_task_block, dict) else None
+        if t_def is not None or t_task is not None:
+            static_desc = str(t_def) if t_def else None
+            task_desc = str(t_task) if t_task else None
+        elif "description" in tier_block and not isinstance(tier_block["description"], dict):
+            task_desc = str(tier_block["description"])
 
-    return merged
+    if static_desc is None and task_desc is None:
+        static_desc = str(defaults["description"]) if defaults.get("description") else None
+        task_desc = str(task_block["description"]) if task_block.get("description") else None
+
+    expected_override = _get_tier_field_override(doc, tier, resolved_key, "expected_output")
+    if expected_override is None:
+        expected_override = _get_tier_field_override(doc, tier, task_key, "expected_output")
+    expected_output = (
+        expected_override
+        if expected_override is not None
+        else _concat_field(defaults.get("expected_output"), task_block.get("expected_output"))
+    )
+    return static_desc, task_desc, expected_output
+
+
+def _build_merged_task_fields(
+    doc: dict[str, Any],
+    task_key: str,
+    tier: str,
+) -> dict[str, str | None]:
+    static_desc, task_desc, expected_output = _build_split_task_fields(doc, task_key, tier)
+    return {
+        "description": _concat_field(static_desc, task_desc),
+        "expected_output": expected_output,
+    }
 
 
 def list_task_keys(task_file: str) -> list[str]:
@@ -284,3 +308,23 @@ def load_task_for_game_state(
     task_key = resolve_task_key(agent_role, game_state)
     task_file = _TASK_FILES[agent_role]
     return load_task_config(task_file, variables, tier=tier, task_key=task_key)
+
+
+def load_task_sections_for_game_state(
+    agent_role: AgentRole,
+    variables: dict[str, Any],
+    game_state: str,
+    *,
+    tier: str | None = None,
+) -> dict[str, str]:
+    """Render static _defaults rules separately from per-beat task instructions."""
+    task_key = resolve_task_key(agent_role, game_state)
+    task_file = _TASK_FILES[agent_role]
+    doc = _read_yaml(_PROMPT_CONFIG_DIR / task_file)
+    resolved_tier = resolve_model_tier(tier=tier)
+    static_desc, task_desc, expected_output = _build_split_task_fields(doc, task_key, resolved_tier)
+    return {
+        "static_rules": _render_template(static_desc, variables) if static_desc else "",
+        "task_body": _render_template(task_desc, variables) if task_desc else "",
+        "expected_output": _render_template(expected_output, variables) if expected_output else "",
+    }

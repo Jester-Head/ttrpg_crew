@@ -76,7 +76,13 @@ sampling:
   style_cues_per_category: 2
 
 context:
-  recent_story_chars: 4000
+  max_context_tokens: 16384
+  response_reserve_tokens: 1024
+  safety_pad_tokens: 128
+  lore_budget_pct: 0.20
+  lore_budget_cap_tokens: 2000
+  min_history_tokens: 2048
+  post_processing: strict
 
 evaluation:
   models:

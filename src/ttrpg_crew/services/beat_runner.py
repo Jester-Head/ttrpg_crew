@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from ttrpg_crew import session_log
 from ttrpg_crew.game.beat import Beat, BeatSegment
@@ -18,8 +18,19 @@ from ttrpg_crew.game.validator import (
     strip_companion_prompt,
     strip_speaker_label,
 )
+from ttrpg_crew.prompts.assembler import (
+    AssembledPrompt,
+    HistoryTurn,
+    LoreItem,
+    PromptBlock,
+    assemble_prompt,
+)
+from ttrpg_crew.prompts.budget import ContextBudgetConfig, TokenCounter
 from ttrpg_crew.prompts.directives import directive
-from ttrpg_crew.prompts.prompt_loader import load_task_config, load_task_for_game_state
+from ttrpg_crew.prompts.prompt_loader import (
+    load_task_config,
+    load_task_sections_for_game_state,
+)
 from ttrpg_crew.services import direct_companions
 from ttrpg_crew.services.agent_factory import build_agent, format_system_prompt
 from ttrpg_crew.services.llm_call import run_completion
@@ -57,6 +68,109 @@ class PromptBackedBeatRunner:
         self.auto_retry = auto_retry
         self.debug = debug
 
+    def _assemble_gm_prompt(
+        self,
+        *,
+        beat_vars: dict[str, Any],
+        game_state_name: str,
+        history_turns: Sequence[HistoryTurn],
+        lore_items: Sequence[LoreItem],
+        budget_config: ContextBudgetConfig | None,
+        token_counter: TokenCounter | None,
+    ) -> AssembledPrompt:
+        scene_memory = str(beat_vars.get("scene_memory") or "").strip()
+        campaign_notes = str(beat_vars.get("campaign_notes") or "").strip()
+        companions_speaking = str(beat_vars.get("companions_speaking") or "").strip()
+        name_pool = str(beat_vars.get("name_pool") or "").strip()
+        style_cues = str(beat_vars.get("style_cues") or "").strip()
+
+        render_vars = {
+            **beat_vars,
+            "recent_story": "" if history_turns else str(beat_vars.get("recent_story") or ""),
+            "scene_memory": "",
+            "campaign_notes": "",
+        }
+        sections = load_task_sections_for_game_state(
+            "gm", render_vars, game_state_name, tier=self.tier
+        )
+
+        prefix_blocks = [
+            PromptBlock(role="system", content=format_system_prompt(self.gm_agent), bucket="prefix"),
+            PromptBlock(role="system", content=sections["static_rules"], bucket="prefix"),
+        ]
+
+        scene_blocks: list[PromptBlock] = []
+        if name_pool:
+            scene_blocks.append(
+                PromptBlock(role="system", content=f"Available names — {name_pool}", bucket="scene")
+            )
+        if style_cues:
+            scene_blocks.append(
+                PromptBlock(
+                    role="system",
+                    content=(
+                        "Natural phrasings you may reach for where they fit (never forced; "
+                        "match each label and adapt full sentences, never paste verbatim): "
+                        f"{style_cues}."
+                    ),
+                    bucket="scene",
+                )
+            )
+
+        injections: list[PromptBlock] = []
+        if scene_memory:
+            injections.append(
+                PromptBlock(
+                    role="system",
+                    content=(
+                        "Tracked so far (canon for this session; don't contradict it):\n"
+                        + scene_memory
+                    ),
+                    bucket="injection",
+                    depth=1,
+                    order=10,
+                )
+            )
+
+        effective_lore = list(lore_items)
+        if campaign_notes:
+            effective_lore.append(
+                LoreItem(
+                    id="campaign_notes",
+                    content=(
+                        "Canon for this scene (treat as authoritative; keep factions/NPCs accurate):\n"
+                        + campaign_notes
+                    ),
+                    position="at_depth",
+                    depth=1,
+                    role="system",
+                    order=100,
+                )
+            )
+
+        tail_parts: list[str] = []
+        if companions_speaking:
+            tail_parts.append(
+                f"Speaking this beat, right after you: {companions_speaking}. "
+                "Leave their lines and reactions entirely to them."
+            )
+        if sections["task_body"]:
+            tail_parts.append(sections["task_body"])
+        if sections["expected_output"]:
+            tail_parts.append("Output: " + sections["expected_output"])
+
+        return assemble_prompt(
+            prefix_blocks=prefix_blocks,
+            scene_blocks=scene_blocks,
+            history=history_turns,
+            tail_blocks=[PromptBlock(role="user", content="\n\n".join(tail_parts), bucket="tail")],
+            injections=injections,
+            lore_items=effective_lore,
+            budget_config=budget_config,
+            counter=token_counter,
+            role_label="GM",
+        )
+
     def run_beat(
         self,
         *,
@@ -67,6 +181,10 @@ class PromptBackedBeatRunner:
         gm_should_frame_first: bool = True,
         beat_intent: BeatIntent | None = None,
         stance_hints: dict[str, str] | None = None,
+        history_turns: Sequence[HistoryTurn] = (),
+        lore_items: Sequence[LoreItem] = (),
+        budget_config: ContextBudgetConfig | None = None,
+        token_counter: TokenCounter | None = None,
         on_segment: Callable[[BeatSegment], None] | None = None,
     ) -> Beat:
         stance_hints = stance_hints or {}
@@ -106,21 +224,21 @@ class PromptBackedBeatRunner:
         companion_said: list[str] = []
 
         if gm_should_frame_first:
-            gm_task_config = load_task_for_game_state(
-                "gm",
-                beat_vars,
-                game_state_name,
-                tier=self.tier,
+            gm_prompt = self._assemble_gm_prompt(
+                beat_vars=beat_vars,
+                game_state_name=game_state_name,
+                history_turns=history_turns,
+                lore_items=lore_items,
+                budget_config=budget_config,
+                token_counter=token_counter,
             )
-            gm_system = format_system_prompt(self.gm_agent)
-            gm_user = _task_user_prompt(gm_task_config)
+            self._diag(gm_prompt.itemization.format_log())
             gm_tools = list(getattr(self.gm_agent, "tools", ()) or ())
             gm_handlers = getattr(self.gm_agent, "tool_handlers", None) or None
 
             res = run_completion(
                 self.llm,
-                gm_system,
-                gm_user,
+                messages=gm_prompt.messages,
                 tools=gm_tools or None,
                 tool_handlers=gm_handlers,
                 debug=self.debug,
@@ -160,15 +278,20 @@ class PromptBackedBeatRunner:
                     stance_hint=stance_hints.get(speaker_id, ""),
                 ),
             }
-            system, user, name = direct_companions.companion_messages(
+            comp_prompt, name = direct_companions.companion_prompt(
                 agent=self.companion_agents[speaker_id],
                 merged_vars=merged_vars,
                 game_state_name=game_state_name,
                 tier=self.tier,
                 said_so_far=said,
+                history_turns=history_turns,
+                budget_config=budget_config,
+                counter=token_counter,
+                role_label=speaker_id,
             )
+            self._diag(comp_prompt.itemization.format_log())
             text, secs, prompt_tokens, completion_tokens = direct_companions.companion_call(
-                self.companion_llm, system, user, debug=self.debug
+                self.companion_llm, messages=comp_prompt.messages, debug=self.debug
             )
             timings.append((speaker_id, secs))
             tps = (completion_tokens / secs) if (completion_tokens and secs) else 0.0

@@ -507,8 +507,8 @@ def run_roll_pause(
     request: RollRequest,
     game_state: GameState,
     *,
-    input_fn: Callable[[str], str] = input,
-    print_fn: Callable[[str], None] = print,
+    input_fn: Callable[[str], str] | None = None,
+    print_fn: Callable[[str], None] | None = None,
     rng: random.Random | None = None,
     on_log: Callable[[dict[str, Any]], None] | None = None,
 ) -> RollPauseOutcome:
@@ -518,6 +518,8 @@ def run_roll_pause(
     spending SRD 5.2.1 Heroic Inspiration to reroll after seeing the roll, or
     backing off with a replacement action.
     """
+    read_input = input_fn if input_fn is not None else input
+    emit_text = print_fn if print_fn is not None else print
     protagonist = game_state.protagonist
     sheet = protagonist.sheet if protagonist is not None else None
     if sheet is None:
@@ -536,29 +538,29 @@ def run_roll_pause(
     gen = rng if rng is not None else random.Random()
 
     while True:
-        print_fn(f"\n[Roll Requested] {request.format_prompt()}")
-        print_fn(f"  1. Roll {request.label} (DC {request.dc})")
+        emit_text(f"\n[Roll Requested] {request.format_prompt()}")
+        emit_text(f"  1. Roll {request.label} (DC {request.dc})")
         opt = 2
         helper_options: dict[int, CharacterState] = {}
         for comp in helpers:
-            print_fn(f"  {opt}. Ask {comp.name} for Help (Advantage)")
+            emit_text(f"  {opt}. Ask {comp.name} for Help (Advantage)")
             helper_options[opt] = comp
             opt += 1
         back_opt = opt
-        print_fn(f"  {back_opt}. Back off / try something else")
+        emit_text(f"  {back_opt}. Back off / try something else")
 
         try:
-            choice = input_fn("\n[roll]> ").strip()
+            choice = read_input("\n[roll]> ").strip()
         except (EOFError, KeyboardInterrupt):
             return RollPauseOutcome(status="cancelled")
 
         if choice.startswith("/"):
             if choice.lower().split(None, 1)[0] == "/rest":
-                print_fn("\nYou cannot take a rest while a roll is pending.")
+                emit_text("\nYou cannot take a rest while a roll is pending.")
                 continue
             cmd_res = handle_slash_command(choice, game_state, rng=gen)
             if cmd_res is not None:
-                print_fn("\n" + cmd_res.text)
+                emit_text("\n" + cmd_res.text)
                 if on_log is not None:
                     for rec in cmd_res.log_records:
                         on_log(rec)
@@ -590,7 +592,7 @@ def run_roll_pause(
                 helped_by = matched.name
                 do_roll = True
             else:
-                print_fn(f"No active companion matches {choice[4:].strip()!r}.")
+                emit_text(f"No active companion matches {choice[4:].strip()!r}.")
                 continue
         else:
             # Free-form alternative action cancels the pending roll.
@@ -604,12 +606,12 @@ def run_roll_pause(
                 advantage=bool(helped_by),
                 rng=gen,
             )
-            print_fn("\n" + result.format_receipt())
+            emit_text("\n" + result.format_receipt())
 
             used_inspiration = False
             if protagonist is not None and protagonist.heroic_inspiration:
                 try:
-                    ans = input_fn(
+                    ans = read_input(
                         "Heroic Inspiration available — reroll d20? (y/N, must use new roll): "
                     ).strip().lower()
                 except (EOFError, KeyboardInterrupt):
@@ -618,7 +620,7 @@ def run_roll_pause(
                     protagonist.heroic_inspiration = False
                     used_inspiration = True
                     result = reroll_check_with_inspiration(result, rng=gen)
-                    print_fn(result.format_receipt())
+                    emit_text(result.format_receipt())
 
             if on_log is not None:
                 on_log(
@@ -719,18 +721,20 @@ def run_combat_turn(
     character_profiles: dict[str, dict[str, Any]] | None = None,
     llm: Any = None,
     completion_fn: CompletionFn | None = None,
-    input_fn: Callable[[str], str] = input,
-    print_fn: Callable[[str], None] = print,
+    input_fn: Callable[[str], str] | None = None,
+    print_fn: Callable[[str], None] | None = None,
     rng: random.Random | None = None,
     on_log: Callable[[dict[str, Any]], None] | None = None,
 ) -> CombatTurnOutcome:
     """Run one player combat turn plus all subsequent non-player turns as one batch."""
+    read_input = input_fn if input_fn is not None else input
+    emit_text = print_fn if print_fn is not None else print
     gen = rng if rng is not None else random.Random()
     events: list[CombatEvent] = []
 
     def _record(ev: CombatEvent) -> None:
         events.append(ev)
-        _emit_combat_event(ev, print_fn=print_fn, on_log=on_log)
+        _emit_combat_event(ev, print_fn=emit_text, on_log=on_log)
 
     # Resolve any non-player turns ahead of the player (e.g., enemies winning Round 1 initiative).
     opening = advance_non_player_turns(
@@ -746,7 +750,7 @@ def run_combat_turn(
     if end_state:
         defeat_note = apply_costly_defeat(game_state) if end_state == "defeat" else ""
         if defeat_note:
-            print_fn(f"\n[Costly Defeat] {defeat_note}")
+            emit_text(f"\n[Costly Defeat] {defeat_note}")
         return CombatTurnOutcome(
             events=tuple(events),
             combat_context=format_combat_context_for_gm(
@@ -779,13 +783,13 @@ def run_combat_turn(
     is_stunt = False
 
     while True:
-        print_fn("\n" + format_combat_hud(encounter, game_state))
-        print_fn("\nYour turn — pick a number, '/order <text>', or describe a stunt:")
+        emit_text("\n" + format_combat_hud(encounter, game_state))
+        emit_text("\nYour turn — pick a number, '/order <text>', or describe a stunt:")
         for idx, move in enumerate(moves, start=1):
-            print_fn(f"  {idx}. {move.label}")
+            emit_text(f"  {idx}. {move.label}")
 
         try:
-            raw = input_fn("\n[combat]> ").strip()
+            raw = read_input("\n[combat]> ").strip()
         except (EOFError, KeyboardInterrupt):
             return CombatTurnOutcome(quit_requested=True)
 
@@ -795,7 +799,7 @@ def run_combat_turn(
         if raw.startswith("/"):
             cmd_res = handle_slash_command(raw, game_state, rng=gen)
             if cmd_res is not None:
-                print_fn("\n" + cmd_res.text)
+                emit_text("\n" + cmd_res.text)
                 if on_log is not None:
                     for rec in cmd_res.log_records:
                         on_log(rec)
@@ -807,7 +811,7 @@ def run_combat_turn(
             if 1 <= idx <= len(moves):
                 chosen = moves[idx - 1]
             else:
-                print_fn(f"Pick a number between 1 and {len(moves)}.")
+                emit_text(f"Pick a number between 1 and {len(moves)}.")
                 continue
         elif raw:
             low = raw.lower()
@@ -822,9 +826,9 @@ def run_combat_turn(
 
         if chosen is not None:
             def _ask_reroll(failed_atk: AttackResult) -> bool:
-                print_fn(failed_atk.format_receipt())
+                emit_text(failed_atk.format_receipt())
                 try:
-                    ans = input_fn(
+                    ans = read_input(
                         "Heroic Inspiration available — reroll attack d20? (y/N, must use new roll): "
                     ).strip().lower()
                 except (EOFError, KeyboardInterrupt):
@@ -878,7 +882,7 @@ def run_combat_turn(
         llm=llm,
         completion_fn=completion_fn,
         rng=gen,
-        print_fn=print_fn,
+        print_fn=emit_text,
         record_fn=_record,
     )
 
@@ -890,17 +894,18 @@ def finish_combat_turn_after_stunt(
     character_profiles: dict[str, dict[str, Any]] | None = None,
     llm: Any = None,
     completion_fn: CompletionFn | None = None,
-    print_fn: Callable[[str], None] = print,
+    print_fn: Callable[[str], None] | None = None,
     rng: random.Random | None = None,
     on_log: Callable[[dict[str, Any]], None] | None = None,
 ) -> CombatTurnOutcome:
     """Advance past a player stunt turn and resolve subsequent non-player combat turns."""
+    emit_text = print_fn if print_fn is not None else print
     gen = rng if rng is not None else random.Random()
     events: list[CombatEvent] = []
 
     def _record(ev: CombatEvent) -> None:
         events.append(ev)
-        _emit_combat_event(ev, print_fn=print_fn, on_log=on_log)
+        _emit_combat_event(ev, print_fn=emit_text, on_log=on_log)
 
     return _finish_turn_batch(
         encounter,
@@ -911,6 +916,6 @@ def finish_combat_turn_after_stunt(
         llm=llm,
         completion_fn=completion_fn,
         rng=gen,
-        print_fn=print_fn,
+        print_fn=emit_text,
         record_fn=_record,
     )

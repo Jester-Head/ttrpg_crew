@@ -22,6 +22,9 @@ def _prompt_vars():
 
 
 def _make_runner(monkeypatch, *, calls: list[str], edits: list[str]):
+    from ttrpg_crew.prompts.assembler import AssembledPrompt
+    from ttrpg_crew.prompts.budget import PromptItemization
+
     call_iter = iter(calls)
     edit_iter = iter(edits)
 
@@ -29,8 +32,14 @@ def _make_runner(monkeypatch, *, calls: list[str], edits: list[str]):
     monkeypatch.setattr(session_log, "diag", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         direct_companions,
-        "companion_messages",
-        lambda **kwargs: ("sys", "usr", kwargs["merged_vars"]["character_name"]),
+        "companion_prompt",
+        lambda **kwargs: (
+            AssembledPrompt(
+                messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}],
+                itemization=PromptItemization(role_label="ally", total=20, available=1000, reserve=128),
+            ),
+            kwargs["merged_vars"]["character_name"],
+        ),
     )
     monkeypatch.setattr(
         direct_companions,
@@ -194,8 +203,8 @@ def test_editor_cannot_drop_roll_or_combat_tags(monkeypatch):
     monkeypatch.setattr(session_log, "diag", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         beat_runner,
-        "load_task_for_game_state",
-        lambda *args, **kwargs: {"description": "d", "expected_output": "e"},
+        "load_task_sections_for_game_state",
+        lambda *args, **kwargs: {"static_rules": "r", "task_body": "d", "expected_output": "e"},
     )
     monkeypatch.setattr(
         beat_runner,
@@ -241,8 +250,8 @@ def test_editor_cannot_drop_roll_or_combat_tags(monkeypatch):
     assert beat.combat_adversary == "bandit"
 
 
-def test_companion_messages_places_said_so_far_at_end_for_recency():
-    system, user, name = direct_companions.companion_messages(
+def test_companion_prompt_places_said_so_far_and_directives_at_end_for_recency():
+    assembled, name = direct_companions.companion_prompt(
         agent=_StubAgent(),
         merged_vars={
             "character_name": "Alice Mercer",
@@ -258,6 +267,8 @@ def test_companion_messages_places_said_so_far_at_end_for_recency():
         said_so_far=["GM: A lantern swings out of the fog.", 'Bob Vance: "Keep low."'],
     )
     assert name == "Alice Mercer"
+    system = assembled.messages[0]["content"]
+    user = assembled.messages[-1]["content"]
     assert "Companion" in system
     assert user.index("Earlier on the quay") < user.index("So far this beat:")
     assert user.index("Bob Vance") < user.index("THIS BEAT:")

@@ -32,6 +32,7 @@ from ttrpg_crew.game.speaker_policy import (
 )
 from ttrpg_crew.game.state import CharacterState, GameState
 from ttrpg_crew.game.transcript import Transcript
+from ttrpg_crew.prompts.budget import TokenCounter, load_context_budget_config
 from ttrpg_crew.prompts.prompt_loader import load_task_for_game_state
 from ttrpg_crew.services.agent_factory import build_agent
 from ttrpg_crew.services.beat_runner import PromptBackedBeatRunner
@@ -87,6 +88,11 @@ class TTRPGFlow:
         self.editor_llm = editor_llm or llm
         self.tracker_llm = tracker_llm or self.manager_llm
         self.transcript = Transcript()
+        self._token_counter = TokenCounter()
+        self._budget_config = load_context_budget_config()
+        self._sampled_location: str | None = None
+        self._cached_name_pool: str = ""
+        self._cached_style_cues: str = ""
 
         require_data_root()
 
@@ -160,12 +166,14 @@ class TTRPGFlow:
             clocks=clocks,
         )
 
-    @staticmethod
-    def _recent_story_chars() -> int:
-        try:
-            return int(config_section("context").get("recent_story_chars", 4000))
-        except (TypeError, ValueError):
-            return 4000
+    def _scene_samples(self) -> tuple[str, str]:
+        """Cache sampled NPC names and style cues per location to preserve prompt stability."""
+        loc = self.game_state.location
+        if self._sampled_location != loc:
+            self._sampled_location = loc
+            self._cached_name_pool = sample_name_pool()
+            self._cached_style_cues = sample_style_cues()
+        return self._cached_name_pool, self._cached_style_cues
 
     def _common_vars(
         self, *, player_input: str = "", roll_resolution: str = "", combat_state: str = ""
@@ -174,15 +182,18 @@ class TTRPGFlow:
         effective_combat = combat_state
         if not effective_combat and gs.combat is not None and gs.combat.active:
             effective_combat = format_combat_hud(gs.combat, gs)
+        name_pool, style_cues = self._scene_samples()
         return {
             "campaign_premise": gs.campaign_premise or load_premise(),
             "protagonist": self.protagonist,
             "cast": self.cast_brief,
-            "name_pool": sample_name_pool(),
-            "style_cues": sample_style_cues(),
+            "name_pool": name_pool,
+            "style_cues": style_cues,
             "scene_context": gs.location,
             "scene_memory": format_scene_memory(gs),
-            "recent_story": self.transcript.tail(self._recent_story_chars()),
+            "recent_story": self.transcript.tail_tokens(
+                self._budget_config.min_history_tokens, counter=self._token_counter
+            ),
             "player_input": player_input,
             "campaign_notes": self._grounding_lore(player_input=player_input),
             "session_recap": load_latest_session_recap(),
@@ -378,6 +389,9 @@ class TTRPGFlow:
             gm_should_frame_first=selection.gm_should_frame_first,
             beat_intent=beat_intent,
             stance_hints=stance_hints,
+            history_turns=self.transcript.history_turns(self.protagonist_name),
+            budget_config=self._budget_config,
+            token_counter=self._token_counter,
             on_segment=on_segment,
         )
         beat_secs = time.perf_counter() - beat_call_start

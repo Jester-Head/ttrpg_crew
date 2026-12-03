@@ -153,19 +153,23 @@ def _exec_tool_call(
 
 def run_completion(
     llm: Any,
-    system: str,
-    user: str,
+    system: str = "",
+    user: str = "",
     *,
+    messages: list[dict[str, Any]] | None = None,
     tools: list[dict[str, Any]] | None = None,
     tool_handlers: dict[str, ToolHandler] | None = None,
     max_tool_rounds: int = 2,
     debug: bool = False,
 ) -> CompletionResult:
     """Run a chat completion with optional native OpenAI-style tool-calling loop."""
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
+    if messages is not None:
+        chat_messages: list[dict[str, Any]] = [dict(m) for m in messages]
+    else:
+        chat_messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
     start = time.perf_counter()
     total_pt = 0
     total_ct = 0
@@ -178,13 +182,13 @@ def run_completion(
         allow_tools = bool(active_tools) and step < rounds
         extra: dict[str, Any] = {"tools": active_tools, "tool_choice": "auto"} if allow_tools else {}
         try:
-            resp = chat_completion(llm, messages, **extra)
+            resp = chat_completion(llm, chat_messages, **extra)
         except Exception as exc:
             if allow_tools and _is_unsupported_param_error(exc):
                 if debug:
                     print(f"[llm] tool calling unsupported ({exc}); retrying without tools")
                 active_tools = []
-                resp = chat_completion(llm, messages)
+                resp = chat_completion(llm, chat_messages)
             else:
                 raise
 
@@ -216,11 +220,11 @@ def run_completion(
                     for call_id, tc in zip(resolved_ids, tool_calls)
                 ],
             }
-            messages.append(assistant_msg)
+            chat_messages.append(assistant_msg)
             for call_id, tc in zip(resolved_ids, tool_calls):
                 used_tools += 1
                 _, output = _exec_tool_call(tc, tool_handlers, call_id=call_id)
-                messages.append(
+                chat_messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": call_id,
