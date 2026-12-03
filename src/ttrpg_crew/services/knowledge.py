@@ -40,6 +40,24 @@ def _name_bank_dir() -> Path:
     return _knowledge_dir() / "name_banks"
 
 
+def _campaign_override_dir() -> Path | None:
+    override = os.getenv("TTRPG_CAMPAIGN_DIR")
+    if not override:
+        return None
+    base = Path(override).expanduser()
+    return (base if base.is_absolute() else data_root() / base).resolve()
+
+
+def _campaign_file(filename: str) -> Path:
+    """Resolve a campaign YAML file, preferring TTRPG_CAMPAIGN_DIR when set and present."""
+    override_dir = _campaign_override_dir()
+    if override_dir is not None:
+        candidate = override_dir / filename
+        if candidate.is_file():
+            return candidate
+    return _knowledge_dir() / "campaign" / filename
+
+
 def require_data_root() -> None:
     """Raise RuntimeError if required knowledge or config folders are missing."""
     root = data_root()
@@ -170,12 +188,12 @@ def sample_style_cues(per_category: int | None = None) -> str:
 
 
 def load_campaign_frame() -> dict[str, Any]:
-    path = _knowledge_dir() / "campaign" / "frame.yaml"
+    path = _campaign_file("frame.yaml")
     return load_yaml_config(path) if path.is_file() else {}
 
 
 def load_campaign_cast() -> list[dict[str, Any]]:
-    path = _knowledge_dir() / "campaign" / "cast.yaml"
+    path = _campaign_file("cast.yaml")
     if not path.is_file():
         return []
     cast = load_yaml_config(path).get("cast")
@@ -183,7 +201,7 @@ def load_campaign_cast() -> list[dict[str, Any]]:
 
 
 def load_adversaries() -> dict[str, dict[str, Any]]:
-    path = _knowledge_dir() / "campaign" / "adversaries.yaml"
+    path = _campaign_file("adversaries.yaml")
     if not path.is_file():
         return {}
     adversaries = load_yaml_config(path).get("adversaries")
@@ -224,6 +242,11 @@ def format_cast(cast: list[dict[str, Any]]) -> str:
 
 
 def load_player_character() -> dict[str, Any]:
+    override_dir = _campaign_override_dir()
+    if override_dir is not None:
+        candidate = override_dir / "player_character.yaml"
+        if candidate.is_file():
+            return load_yaml_config(candidate)
     path = _CONFIG_DIR / "player_character.yaml"
     return load_yaml_config(path) if path.is_file() else {}
 

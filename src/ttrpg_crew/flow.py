@@ -32,6 +32,14 @@ from ttrpg_crew.game.speaker_policy import (
 )
 from ttrpg_crew.game.state import CharacterState, GameState
 from ttrpg_crew.game.transcript import Transcript
+from ttrpg_crew.lorebook import (
+    Lorebook,
+    ScanContext,
+    advance_lore_effects,
+    load_lorebooks,
+    scan_lorebook,
+)
+from ttrpg_crew.prompts.assembler import LoreItem
 from ttrpg_crew.prompts.budget import TokenCounter, load_context_budget_config
 from ttrpg_crew.prompts.prompt_loader import load_task_for_game_state
 from ttrpg_crew.services.agent_factory import build_agent
@@ -305,6 +313,56 @@ class TTRPGFlow:
         ]
         return selection
 
+    def _scan_lorebook(
+        self,
+        *,
+        player_input: str,
+        combat_state: str,
+        selected_speakers: list[str],
+        gm_should_frame_first: bool,
+    ) -> tuple[Lorebook, list[LoreItem], dict[str, list[LoreItem]], set[str]]:
+        """Run a read-only lorebook scan for GM and selected companions."""
+        book = load_lorebooks()
+        if not book.entries:
+            return book, [], {}, set()
+
+        gs = self.game_state
+        visible_turns = [
+            f"{e.speaker}: {e.message}"
+            for e in self.transcript.entries
+            if e.kind == "visible" and e.message.strip()
+        ]
+        ctx = ScanContext(
+            transcript_turns=visible_turns,
+            player_input=player_input,
+            location=gs.location,
+            party_goal=gs.party_goal or "",
+            active_npcs=gs.active_npcs,
+            known_facts=gs.known_facts,
+            combat_text=combat_state,
+            beat_number=gs.beat_count,
+        )
+
+        triggered_ids: set[str] = set()
+
+        def _scan_audience(audience: str, label: str) -> list[LoreItem]:
+            scan = scan_lorebook(book, ctx, effects=gs.lore_effects, audience=audience)
+            sticky_set = set(scan.sticky_ids)
+            triggered_ids.update(scan.newly_triggered_ids)
+            if scan.entries:
+                line = f"[lorebook] {label} activated={[e.id for e in scan.entries]}"
+                if self.debug:
+                    print(line)
+                session_log.diag(line)
+            return [e.to_lore_item(sticky=e.id in sticky_set) for e in scan.entries]
+
+        gm_items = _scan_audience("gm", "GM") if gm_should_frame_first else []
+        comp_items = {
+            speaker_id: _scan_audience(f"companion:{speaker_id}", speaker_id)
+            for speaker_id in selected_speakers
+        }
+        return book, gm_items, comp_items, triggered_ids
+
     def kickoff(
         self,
         *,
@@ -380,6 +438,13 @@ class TTRPGFlow:
             for sid in selection.selected_speakers
         }
 
+        lore_book, gm_lore_items, comp_lore_items, triggered_lore_ids = self._scan_lorebook(
+            player_input=player_input,
+            combat_state=common_vars["combat_state"],
+            selected_speakers=selection.selected_speakers,
+            gm_should_frame_first=selection.gm_should_frame_first,
+        )
+
         beat_call_start = time.perf_counter()
         result = runner.run_beat(
             game_state_name=self.game_state.scene_type,
@@ -390,11 +455,22 @@ class TTRPGFlow:
             beat_intent=beat_intent,
             stance_hints=stance_hints,
             history_turns=self.transcript.history_turns(self.protagonist_name),
+            lore_items=gm_lore_items,
+            companion_lore_items=comp_lore_items,
             budget_config=self._budget_config,
             token_counter=self._token_counter,
             on_segment=on_segment,
         )
         beat_secs = time.perf_counter() - beat_call_start
+
+        if lore_book.entries or self.game_state.lore_effects:
+            self.game_state.lore_effects = advance_lore_effects(
+                self.game_state.lore_effects,
+                entries_by_id={e.id: e for e in lore_book.entries},
+                newly_triggered_ids=sorted(triggered_lore_ids),
+                beat_number=self.game_state.beat_count,
+            )
+        self.game_state.beat_count += 1
 
         self._update_turn_counts(selection.selected_speakers)
         if player_input.strip():

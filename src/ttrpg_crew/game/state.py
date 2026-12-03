@@ -14,6 +14,7 @@ from ttrpg_crew.game.dnd_resolver import (
     ShortRestResult,
 )
 from ttrpg_crew.game.dnd_sheet import CharacterSheet
+from ttrpg_crew.lorebook.schema import LoreEffectTimer
 
 
 @dataclass
@@ -220,6 +221,8 @@ class GameState:
     # Campaign / Kavath clock hook: name -> {"filled": int, "segments": int}.
     clocks: dict[str, dict[str, int]] = field(default_factory=dict)
     combat: CombatEncounter | None = None
+    beat_count: int = 0
+    lore_effects: dict[str, LoreEffectTimer] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def advance_clock(self, name: str, delta: int = 1) -> bool:
@@ -251,6 +254,8 @@ class GameState:
             },
             "clocks": {k: dict(v) for k, v in self.clocks.items()},
             "combat": self.combat.to_dict() if self.combat is not None else None,
+            "beat_count": self.beat_count,
+            "lore_effects": {k: v.to_dict() for k, v in self.lore_effects.items()},
             "metadata": dict(self.metadata),
         }
 
@@ -276,6 +281,12 @@ class GameState:
             from ttrpg_crew.game.combat import CombatEncounter
 
             combat = CombatEncounter.from_dict(raw_combat)
+        raw_lore_effects = data.get("lore_effects") or {}
+        lore_effects = {
+            str(k): LoreEffectTimer.from_dict(v)
+            for k, v in raw_lore_effects.items()
+            if isinstance(v, dict)
+        }
         return cls(
             campaign_premise=str(data.get("campaign_premise", "")),
             location=str(data.get("location", "")),
@@ -290,5 +301,7 @@ class GameState:
             characters=characters,
             clocks=clocks,
             combat=combat,
+            beat_count=max(0, int(data.get("beat_count", 0))),
+            lore_effects=lore_effects,
             metadata=dict(data.get("metadata") or {}),
         )

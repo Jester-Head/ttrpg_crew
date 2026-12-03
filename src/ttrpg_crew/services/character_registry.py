@@ -7,12 +7,17 @@ from typing import Any
 
 import yaml
 
+from ttrpg_crew.services.knowledge import _campaign_override_dir
+
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 
 
 def load_character_profiles(path: Path | None = None) -> dict[str, dict[str, Any]]:
-    path = path or CONFIG_DIR / "characters.yaml"
+    if path is None:
+        override_dir = _campaign_override_dir()
+        candidate = override_dir / "characters.yaml" if override_dir is not None else None
+        path = candidate if (candidate is not None and candidate.is_file()) else CONFIG_DIR / "characters.yaml"
 
     with path.open(encoding="utf-8") as handle:
         data = yaml.safe_load(handle)

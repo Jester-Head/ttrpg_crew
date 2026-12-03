@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from ttrpg_crew import session_log
 from ttrpg_crew.game.beat import Beat, BeatSegment
@@ -183,6 +183,7 @@ class PromptBackedBeatRunner:
         stance_hints: dict[str, str] | None = None,
         history_turns: Sequence[HistoryTurn] = (),
         lore_items: Sequence[LoreItem] = (),
+        companion_lore_items: Mapping[str, Sequence[LoreItem]] | None = None,
         budget_config: ContextBudgetConfig | None = None,
         token_counter: TokenCounter | None = None,
         on_segment: Callable[[BeatSegment], None] | None = None,
@@ -285,6 +286,7 @@ class PromptBackedBeatRunner:
                 tier=self.tier,
                 said_so_far=said,
                 history_turns=history_turns,
+                lore_items=(companion_lore_items or {}).get(speaker_id, ()),
                 budget_config=budget_config,
                 counter=token_counter,
                 role_label=speaker_id,

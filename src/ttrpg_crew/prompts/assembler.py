@@ -40,6 +40,7 @@ class LoreItem:
     order: int = 0
     outlet: str = ""
     ignore_budget: bool = False
+    priority: int = 0  # 2=constant, 1=sticky, 0=normal (breaks ties before order)
 
 
 @dataclass(frozen=True)
@@ -152,7 +153,7 @@ def assemble_prompt(
     pinned_lore = [item for item in valid_lore if item.ignore_budget]
     budgeted_lore = sorted(
         (item for item in valid_lore if not item.ignore_budget),
-        key=lambda item: item.order,
+        key=lambda item: (item.priority, item.order),
         reverse=True,
     )
 
