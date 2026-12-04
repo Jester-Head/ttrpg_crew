@@ -109,6 +109,8 @@ def _build_flow() -> TTRPGFlow:
 
     vintage_model_id = (os.getenv("LOCAL_VINTAGE_MODEL") or "").strip()
     vintage_scope = (os.getenv("TTRPG_VINTAGE_SCOPE") or "").strip() or None
+    vintage_mode = (os.getenv("TTRPG_VINTAGE_MODE") or "").strip() or None
+    vintage_api = (os.getenv("TTRPG_VINTAGE_API") or "").strip() or None
     same_server_vintage = (
         vintage_model_id
         if (vintage_model_id and not os.getenv("LOCAL_VINTAGE_BASE_URL"))
@@ -150,7 +152,8 @@ def _build_flow() -> TTRPGFlow:
 
     if debug:
         vintage_note = (
-            f"  vintage={vintage_model_id} (scope={vintage_scope or 'default'})"
+            f"  vintage={vintage_model_id} "
+            f"(scope={vintage_scope or 'default'}, mode={vintage_mode or 'default'}, api={vintage_api or 'default'})"
             if vintage_model_id
             else ""
         )
@@ -173,6 +176,10 @@ def _build_flow() -> TTRPGFlow:
         meta["vintage_model"] = vintage_model_id
         if vintage_scope:
             meta["vintage_scope"] = vintage_scope
+        if vintage_mode:
+            meta["vintage_mode"] = vintage_mode
+        if vintage_api:
+            meta["vintage_api"] = vintage_api
     session_log.set_meta(**meta)
 
     return TTRPGFlow(
@@ -183,6 +190,8 @@ def _build_flow() -> TTRPGFlow:
         tracker_llm=tracker_llm,
         vintage_llm=vintage_llm,
         vintage_scope=vintage_scope,
+        vintage_mode=vintage_mode,
+        vintage_api=vintage_api,
         tier=tier,
         debug=debug,
         use_llm_moderator=use_llm_moderator,

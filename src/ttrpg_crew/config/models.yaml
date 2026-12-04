@@ -51,6 +51,9 @@ llm:
 
 vintage:
   scope: all
+  mode: direct          # direct | liaison
+  stylist_api: chat     # chat (instruct models) | completion (base historical models)
+  completion_max_tokens: 220
   max_length_ratio: 2.5
   max_length_pad: 120
   min_length_ratio: 0.25

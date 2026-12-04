@@ -92,6 +92,17 @@ def load_premise() -> str:
     return str(load_campaign_frame().get("premise") or "").strip()
 
 
+def load_opening_situation() -> str:
+    opening = load_campaign_frame().get("opening") or {}
+    if not isinstance(opening, dict):
+        return ""
+    return " ".join(str(opening.get("situation") or "").split())
+
+
+def load_premise_hook() -> str:
+    return " ".join(str(load_campaign_frame().get("premise_hook") or "").split())
+
+
 def load_latest_session_recap() -> str:
     session_dir = _knowledge_dir() / "sessions"
     if not session_dir.is_dir():
@@ -212,8 +223,8 @@ def load_adversaries() -> dict[str, dict[str, Any]]:
     )
 
 
-def format_cast(cast: list[dict[str, Any]]) -> str:
-    """Format recurring NPC entries as one-line summaries for the GM prompt."""
+def format_cast(cast: list[dict[str, Any]], *, include_secrets: bool = True) -> str:
+    """Format recurring NPC entries as compact summaries for GM or companion prompts."""
     def _flat(value: Any) -> str:
         return " ".join(str(value).split())
 
@@ -226,14 +237,20 @@ def format_cast(cast: list[dict[str, Any]]) -> str:
         role = _flat(m.get("role", "")).strip()
         goal = _flat(m.get("goal", "")).strip()
         voice = _flat(m.get("voice", "")).strip()
+        state = _flat(m.get("state", "")).strip()
+        secret = _flat(m.get("secret", "") or m.get("gm_secret", "")).strip()
         head = f"{name} ({faction})" if faction else name
         if role:
             head += f" [{role}]"
         tail = []
         if goal:
             tail.append(f"wants {goal}")
-        if voice:
+        if state:
+            tail.append(f"current state: {state}")
+        if include_secrets and voice:
             tail.append(f"voice: {voice}")
+        if include_secrets and secret:
+            tail.append(f"[GM SECRET — do not reveal to NPCs or player until earned: {secret}]")
         line = f"- {head}"
         if tail:
             line += ": " + "; ".join(tail)

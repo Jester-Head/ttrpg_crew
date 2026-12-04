@@ -1,63 +1,67 @@
-# Placeholder campaign frame. Currently premise and opening.location are loaded by code;
-# beats, clocks, encounters, and pacing are unused data for future director logic.
+# Placeholder campaign frame. premise, opening.location, opening.situation,
+# premise_hook, and clocks are loaded by code.
 
 title: The Last of What You Were
 
 premise: |
-  Gloamvere City, torn from the sunlit world into the twilight demi-plane of
-  Kavath, runs on memory, extracted, graded, and spent as currency. Three powers
-  divide the trade: the Old Blood Council (who hoard ancestral memory in vaulted
-  Ossuaries), the Spiritus Conclave (artisans who weave memory into crafted
-  things), and the Siderian Clade (engineers who refine it into fuel and
-  constructs). Beneath them drift the Hollow Flame, who believe sacred memory
-  belongs to everyone, and the Dregs, hollowed when their core selves were
-  stripped away.
+  Gloamvere City sits in Kavath under the near-black Veil (no sun, moon, dawn,
+  or sunset; time runs by Veil turns and quarters), sustained by an economy of
+  extracted memory. Three interdependent powers divide the trade under a
+  procedural Census none of them owns: the Old Blood Council (noble houses
+  vaulting whole lives, lending faces, and setting rents), the Myelin Conclave
+  (artisans lining every vessel and housing moments in crafted goods), and the
+  Sideric Clade (scholars, engineers, and physicians refining spent memory into
+  Dross fuel and coin blanks and selling skill grafts and recovery). The Census
+  runs assays, clockwork patrols, and civil services (Couriers, Wellkeepers,
+  Bargemen). Beneath them in the Dredge-Canals, the Hollow Flame shelters
+  unclaimed Hollowed and Dregs.
 
-  You are a Canalborne courier: a neutral carrier of corked memory-vials between
-  districts that trust no one else's messengers. You go everywhere and belong
-  nowhere, which is exactly why everyone uses you. But the work has marked you.
-  You have begun to Fray, the first stage of the Dreg Condition. The only hope on
-  record is Fellow Clara Moree, the single soul ever to come back.
+  You work as a Census Courier carrying lined memory vials and stalk-sheet
+  dispatches across all three halls. Two lean quarters forced sales above wash,
+  pushing your SELF toward Faded while your record still reads Sound. Fellow
+  Clara Moree is the only Dreg ever documented to come back.
 
 opening:
   location: The Residuum, a tavern in the Unmoored Commons
   situation: >
-    A stranger with a fraying coat and frightened eyes presses a sealed,
-    cold-to-the-touch vial into your hands and begs you to courier it to the
-    Spiritus Conclave before dawn, no questions, for double the usual fee. They
-    do not say what is in it, only that the Siderian Clade must never get it back.
+    A stranger with a fraying coat and frightened eyes sits across from you at
+    The Residuum with two untouched wash-spiked drinks between you. She keeps a
+    sealed, cold Conclave-lined iron vial tucked in her palm and begs you to
+    carry it to the Myelin Conclave before the next Veil turn, no questions,
+    for double the usual fee. She does not say what is inside, only that the
+    Sideric Clade must never break it on a refining bench.
 
 premise_hook: >
   What is a memory worth — and whose — when your own are running out?
 
 beats:
   - The delivery is offered; the player learns (or refuses to learn) what the vial holds.
-  - The Clade discovers the memory is gone and begins hunting the courier who took it.
-  - The Hollow Flame offers protection in exchange for the player's cross-faction access.
-  - The vial's memory proves to matter to more than its owner; the Clade fears it.
-  - The player seeks Fellow Clara Moree, the only soul to recover from Calcination.
+  - The Clade discovers the memory is gone and begins hunting whoever took it.
+  - The Hollow Flame offers shelter in exchange for the player's cross-district routes.
+  - The vial's memory proves to matter to more than its owner; a Clade Factor wants it quiet.
+  - The player seeks Fellow Clara Moree, the only Dreg ever documented to recover.
   - A final choice: deliver, keep, destroy, or trade the memory and pay what it costs.
 
 clocks:
-  - name: The Fraying
+  - name: The Slope
     segments: 6
-    advances_when: the player overexerts or handles high-tier memory
-    when_full: they slip from Fraying into Eroding (Dreg Condition, stage 2)
+    advances_when: the player sells memory above wash or takes acute memory damage
+    when_full: SELF drops a rung toward Faded before the next Census assay
   - name: The Clade Closes In
     segments: 4
     advances_when: the player lingers, is recognized, or shows the vial in Clade ground
-    when_full: Clade enforcers and Vigil constructs corner the player
+    when_full: a Clade Factor tips off a Census clockwork patrol to detain the player
   - name: The Hollow Flame's Patience
     segments: 4
     advances_when: the player refuses or strings along the Hollow Flame
-    when_full: the Fracturers stop asking and take the player's vault access by force
+    when_full: the Hollow Flame cuts off Dredge-Canals safe passage
 
 encounters:
-  - name: Clade Sweep
-    trigger: "'The Clade Closes In' fills, or the player flaunts the vial in the Glass Spine"
-    adversaries: a Clade Logician directing two Vigil security constructs
+  - name: Bridge Detention
+    trigger: "'The Clade Closes In' fills, or the player makes a scene near Clade bridges"
+    adversaries: a Census clerk backed by two three-faction clockwork patrols
   - name: Dredge-Canals Ambush
-    trigger: the player flees into the Dredge-Canals or trades on the Grey Market
+    trigger: the player flees into the Dredge-Canals or trades on the Gray Market
     adversaries: desperate black-market operators from The Still
 
 pacing:
@@ -66,4 +70,4 @@ pacing:
     When the player engages a beat, ease off and follow them. When they stall or
     derail, advance a clock and let the consequence pull them back. Introduce
     combat through triggers and fiction (a clock filling, a line crossed), never
-    as a non-sequitur. Keep the Fraying personal: every cost lands on the player.
+    as a non-sequitur. Keep the Slope personal: every cost lands on the player.

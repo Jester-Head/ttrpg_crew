@@ -1,118 +1,48 @@
-# Categorized vocabulary and phrase cues sampled into GM prompts each beat.
-# Leaf keys become the category labels shown to the model.
+# Categorized concrete register cues sampled into GM prompts each beat.
+# Keep all cues sunless, grounded, and impersonal (no "you"/"your").
 
 nouns:
-  - [abomination]
-  - [deviance]
-  - [wretch]
+  - [ledger, tally, assay, docket]
+  - [censer, brazier, cold-lamp, lantern]
+  - [quay, piling, sluice, bridge-head]
 
 adjectives:
-  - [abhorrent, loathsome, repugnant, repulsive, revolting, sickening, vile]
-  - [appalling, chilling, fearsome, ghastly, horrendous, horrific, horrifying, nightmarish]
-  - [gory, grisly, gruesome]
-  - [ghoulish, macabre, morbid]
-  - [devilish, malevolent, malignant, nefarious, sinister]
-  - [hateful, savage, vicious]
-  - [demented, deviant, grotesque, monstrous, twisted, unnatural]
-  - [brooding, grim, irascible]
+  - [damp, salt-stained, soot-streaked, worn]
+  - [clipped, guarded, brisk, dry]
+  - [pale, pitted, iron-veined, cold]
 
-verbs:
-  - [maim]
-  - [torment]
-
-# Keep phrases impersonal (no "you"/"your") so the GM is not primed to narrate player feelings.
 phrases:
   sight phrases:
-    - "Shadows danced on the walls."
-    - "The darkness seemed to breathe."
-    - "Unseen eyes watched from the shadows."
-    - "The light flickered, then died."
-    - "A figure loomed in the darkness."
-    - "Eyes, glowing with malice, watched."
-    - "A ghastly visage appeared in the mirror."
-    - "A grotesque shadow slithered across the wall."
-    - "The darkness devoured all light."
-    - "A foreboding figure stood at the edge of sight."
-    - "A ghostly pallor enveloped the room."
-    - "The moon cast a baleful glow."
-    - "An oppressive darkness smothered all light."
-    - "Claw marks scarred the old wood."
-    - "A cadaverous figure approached, limping."
-    - "A grotesque mockery of life moved in the shadows."
-    - "A spectral light flickered in the distance."
-    - "The darkness seemed to pulsate with malice."
-    - "The light dimmed as if swallowed by darkness."
-    - "Eyes watched from the darkness."
-    - "Shadows moved of their own accord."
-    - "A haunting figure stood at the edge of vision."
-    - "The ground was soaked with ancient blood."
-    - "A ghostly figure appeared in the mirror."
-    - "The light flickered as if signaling the presence of spirits."
-    - "A grotesque shadow stretched across the wall."
+    - "A Dross censer throws thin gray-violet light across the wet boards."
+    - "Canal mist clings to the iron railings along the bridge-head."
+    - "Fresh ink darkens the porous grain of the stalk-sheet."
+    - "Condensation beads along the cold-stone masonry."
+    - "A brass sluice-wheel turns slowly in the dark water below."
+    - "The Veil overhead shifts a shade paler at its outer edge."
+    - "Wax seals and tallies crowd the clerk's ink-stained desk."
+    - "Boot-marks dry in pale salt rings on the tavern floor."
   sound phrases:
-    - "The silence screamed louder than any cry."
-    - "Eerie whispers filled the room."
-    - "The wind howled like the cries of the damned."
-    - "A scream shattered the silence."
-    - "The floorboards groaned with secrets."
-    - "A sinister laugh echoed in the distance."
-    - "A death-like chortle originated from under the bed."
-    - "The door creaked open by unseen hands."
-    - "A muffled cry came from nowhere."
-    - "The sound of dragging feet approached."
-    - "A blood-curdling shriek pierced the night."
-    - "The echo of footsteps in the abandoned hall."
-    - "The very walls seemed to moan in despair."
-    - "A demonic chuckle resonated in the gloom."
-    - "A sepulchral voice spoke from the darkness."
-    - "Fingers of terror drummed a rhythm of death outside the door."
-    - "An ungodly shriek echoed through the night."
-    - "A bone-chilling whisper in the darkness."
-    - "An otherworldly scream shattered the silence."
-    - "The echo of footsteps followed, but no one was there."
-    - "A demonic laugh echoed in the empty room."
-    - "A haunting melody played from nowhere."
-    - "A sinister whisper called out from the darkness."
+    - "Water slaps against the rotting stalk pilings below the quay."
+    - "A distant Resonance Bell carries a flat note across the eastern canal."
+    - "The steady tick of a Census clockwork patrol passes over the bridge."
+    - "Glasses clink behind the bar against the low murmur of the room."
+    - "Rain drums hard on the oilcloth awnings outside."
+    - "A brass pneumatic tube hisses overhead along the Clade gallery."
   smell phrases:
-    - "The stench of death pervaded the air."
-    - "The scent of decay was overwhelming."
+    - "Cold canal damp and burnt Dross hang in the tavern air."
+    - "Hot metal and cut stalk drift over from the eastern workshops."
+    - "Wet wool and stale wash-drink linger around the crowded tables."
   touch phrases:
-    - "A shiver ran through the air."
-    - "The room grew inexplicably colder."
-    - "A phantom's touch, cold as ice."
-    - "An unseen force gripped with icy fingers."
-    - "The air turned cold with the presence of the unknown."
-  dread phrases:
-    - "A presence felt, yet unseen."
-    - "The air was thick with unease."
-    - "The night was alive with unknown horrors."
-    - "A sense of impending doom hung heavily."
-    - "An unspeakable horror awaited in the shadows."
-    - "The walls seemed to close in."
-    - "An inescapable sense of being followed."
-    - "A pall of dread settled over everything."
-    - "An eerie calm before the storm."
-    - "An ancient evil stirred in the depths."
-    - "The air crackled with a sinister energy."
-    - "The night whispered secrets of dread."
-    - "The fabric of reality seemed to tear."
-    - "An unspeakable entity lurked in the dark."
-    - "The night air was heavy with foreboding."
-    - "The stillness was unnaturally pervasive."
-    - "The clock ticked towards an unknown doom."
-    - "A lurking dread filled the empty streets."
-    - "An echo of a forgotten nightmare resurfaced."
-    - "Unseen terrors lurked in the shadows."
-    - "The air was filled with a palpable dread."
-    - "A sense of doom hung heavily in the air."
-    - "The walls dripped with an indescribable horror."
-    - "A cursed object emanated malevolence."
+    - "A chill draft rises off the stone floor."
+    - "The iron casing stays cold against the tabletop."
+    - "Damp settles into cuffs and collars as the Veil rain falls."
 
 sensory:
   sight:
-    - [lurid]
-  sound: []
+    - [dim, salt-ringed, ink-stained]
+  sound:
+    - [muffled, dry, metallic]
   smell:
-    - [fetid]
-  taste: []
-  touch: []
+    - [acrid, briny, damp]
+  touch:
+    - [cold, gritty, damp]

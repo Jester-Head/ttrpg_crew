@@ -45,7 +45,7 @@ from ttrpg_crew.game.roll_request import (
 from ttrpg_crew.game.state import CharacterState, GameState
 
 _DC_ARG_RE = re.compile(r"\bdc\s*[:=]?\s*(\d+)\b", re.I)
-_DREG_LABELS = {1: "Fraying", 2: "Eroding", 3: "Calcined"}
+_SLOPE_LABELS = {1: "Faded", 2: "Lapsed", 3: "Hollowed", 4: "Dreg"}
 
 
 @dataclass(frozen=True)
@@ -98,7 +98,7 @@ def _format_character_status(char: CharacterState, *, tag: str = "") -> str:
     if char.exhaustion > 0:
         parts.append(f"Exhaustion {char.exhaustion}")
     if char.dreg_stage > 0:
-        parts.append(f"Dreg: {_DREG_LABELS.get(char.dreg_stage, str(char.dreg_stage))}")
+        parts.append(f"Slope: {_SLOPE_LABELS.get(char.dreg_stage, str(char.dreg_stage))}")
     if char.dead:
         parts.append("DEAD")
     elif hp == 0:
@@ -442,6 +442,8 @@ _HELP_TEXT = (
     "  /roll <expr|skill|save> Roll dice, skill, ability, or save (e.g. /roll stealth dc 14 adv)\n"
     "  /rest short [hd]        Take a Short Rest (spend Hit Dice, recover Pact Magic)\n"
     "  /rest long              Take a Long Rest (restore HP, Hit Dice, spell slots, -1 Exhaustion)\n"
+    "  /banter                 Switch next beat to party banter (companions talk, GM stays out)\n"
+    "  /resume                 Run a session-resume recap on the next beat\n"
     "  /order [name] <order>   Set companion tactical orders during combat ('/order clear' to reset)\n"
     "  /help                   Show this list"
 )
@@ -498,6 +500,16 @@ def handle_slash_command(
         return _handle_roll_command(arg, game_state, rng=rng)
     if cmd == "/rest":
         return _handle_rest_command(arg, game_state, rng=rng)
+    if cmd == "/banter":
+        if game_state.combat is not None and game_state.combat.active:
+            return CommandResult("You cannot switch to banter during active combat.")
+        game_state.scene_type = "banter"
+        return CommandResult("Next beat set to party banter — type what you say or press Enter.")
+    if cmd == "/resume":
+        if game_state.combat is not None and game_state.combat.active:
+            return CommandResult("You cannot run a session recap during active combat.")
+        game_state.scene_type = "session_resume"
+        return CommandResult("Next beat set to session resume recap.")
     if cmd == "/order":
         return _handle_order_command(arg, game_state)
     return CommandResult(f"Unknown command {cmd!r}. Type /help for available commands.")

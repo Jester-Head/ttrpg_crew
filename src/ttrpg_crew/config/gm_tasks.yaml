@@ -8,12 +8,14 @@ _defaults:
     Premise (the campaign this is part of):
     {{ campaign_premise }}
     {% if cast %}
-    Recurring cast (keep each consistent — same name, voice, and goals whenever
-    they appear; do not rename or re-invent them):
+    Recurring cast (keep each consistent — same name, voice, current state, and
+    goals whenever they appear; do not rename or re-invent them):
     {{ cast }}
     Portray each one's manner through what they do and how they speak. The
-    "voice:" notes are direction for you, not words to copy — never paste the
-    descriptors into the prose (no "over-apologetic gasps").
+    "voice:" notes are direction for you, not words to copy — never paste rule
+    phrases into narration (no "following manner", no "as custom demands", no
+    "over-apologetic gasps"). Treat any [GM SECRET] note as private GM knowledge:
+    never let an NPC know or reveal it unless earned in play.
     {% endif %}
     Active party (only reference these characters): {{ party_members }}
     Human player: {{ protagonist_name }}
@@ -138,8 +140,16 @@ opening_scene:
   description: >
     Set the opening scene for this session. The player has not acted yet.
 
-    Drop the player into a situation already in motion: a person doing
-    something, a moment of tension, a choice forming. Give them one concrete
+    {% if opening_situation %}
+    Established opening situation (authoritative canon — keep EVERY stated
+    person, position, object, deadline, and who holds what intact; do NOT move
+    a pawned or held item into the room, swap drinks for vials, or omit the
+    stated setup):
+    {{ opening_situation }}
+    {% endif %}
+
+    Drop the player into the situation already in motion: a person doing
+    something, a moment of tension, a choice forming. Give them the concrete
     hook with real stakes — someone who wants something, something about to go
     wrong. Let the setting show through the situation; do not open with a tour
     of the scenery or a lore dump.
@@ -149,7 +159,7 @@ opening_scene:
     {{ session_recap }}
     {% endif %}
 
-    Starting location hint: {{ scene_context }}
+    Starting location: {{ scene_context }}
 
     {% if campaign_notes %}
     Campaign notes:
@@ -157,9 +167,27 @@ opening_scene:
     {% endif %}
 
   expected_output: >
-    3-6 sentences. Open on a person, an action, or a tension — not on
-    atmosphere. One concrete hook with real stakes. End with "What do you do?"
-    Do not narrate the player's arrival or actions.
+    4-7 sentences. Preserve every core fact from the opening situation (who is
+    present, where they sit, who holds the quest object, the real deadline, and
+    any delivered note or drinks). End with "What do you do?" Do not narrate
+    the player's arrival or actions.
+
+banter:
+  description: >
+    Quiet party banter beat at {{ scene_context }}. Do not force a plot twist or
+    crowd the scene with new threats.
+
+    {% if recent_story %}
+    The story so far:
+    {{ recent_story }}
+    {% endif %}
+
+    Player prompt:
+    {{ player_input }}
+
+  expected_output: >
+    1-2 brief sentences keeping the moment grounded so the party can talk, or
+    hand straight to the companions. End with "What do you do?"
 
 session_resume:
   description: >
@@ -241,7 +269,9 @@ model_tiers:
         Premise: {{ campaign_premise }}
         {% if cast %}
         Recurring cast (keep consistent; do not rename): {{ cast }}
-        Show each one's manner; never paste the "voice:" descriptors into the prose.
+        Show each one's manner; never paste "voice:" descriptors or etiquette
+        rule wording into prose (no "following manner" or "as custom demands").
+        Never reveal [GM SECRET] notes to NPCs or the player until earned.
         {% endif %}
         Boundaries (always): Never narrate or voice {{ protagonist_name }} —
         not their actions, words, thoughts, or feelings. Describe only how the
@@ -286,9 +316,19 @@ model_tiers:
 
     opening_scene:
       description: >
-        Opening scene. Location: {{ scene_context }}. Open on a person or a
-        tension already in motion, not on scenery. One concrete hook with real
-        stakes. Setting is background. 3-5 sentences, end with "What do you do?"
+        Opening scene. Location: {{ scene_context }}.
+        {% if opening_situation %}Established opening situation (keep EVERY
+        stated person, position, object, deadline, and who holds what intact —
+        do not relocate pawned items or swap drinks for invented vials):
+        {{ opening_situation }}{% endif %}
+        Open on the person and stakes already in motion, not scenery. 4-6
+        sentences, end with "What do you do?"
+
+    banter:
+      description: >
+        Quiet banter beat at {{ scene_context }}. Player: {{ player_input }}.
+        {% if recent_story %}Story so far: {{ recent_story }}{% endif %}
+        Keep it brief (1-2 sentences) with no sudden plot twist; let the party talk.
 
     session_resume:
       description: >
@@ -334,8 +374,15 @@ model_tiers:
 
     opening_scene:
       description: >
-        Open scene at {{ scene_context }}. Start with a person or tension, not
-        scenery. One hook with stakes. No player actions. End "What do you do?"
+        Open scene at {{ scene_context }}.
+        {% if opening_situation %}Canon opening (keep every person, object,
+        holder, and deadline intact): {{ opening_situation }}{% endif %}
+        Start with the person and stakes, not scenery. No player actions. End "What do you do?"
+
+    banter:
+      description: >
+        Quiet banter beat at {{ scene_context }}. Player: {{ player_input }}.
+        1-2 brief sentences, no sudden twist; let companions talk.
 
     session_resume:
       description: >

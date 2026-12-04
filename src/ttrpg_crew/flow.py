@@ -56,8 +56,10 @@ from ttrpg_crew.services.knowledge import (
     load_campaign_cast,
     load_campaign_frame,
     load_latest_session_recap,
+    load_opening_situation,
     load_player_character,
     load_premise,
+    load_premise_hook,
     require_data_root,
     sample_name_pool,
     sample_style_cues,
@@ -86,6 +88,8 @@ class TTRPGFlow:
         tracker_llm: Any = None,
         vintage_llm: Any = None,
         vintage_scope: str | None = None,
+        vintage_mode: str | None = None,
+        vintage_api: str | None = None,
         protagonist_name: str = "Player",
         debug: bool = False,
         use_llm_moderator: bool = False,
@@ -102,7 +106,12 @@ class TTRPGFlow:
         self.vintage_bridge = (
             VintageBridge(
                 vintage_llm,
-                config=load_vintage_config(scope_override=vintage_scope),
+                brain_llm=self.llm,
+                config=load_vintage_config(
+                    scope_override=vintage_scope,
+                    mode_override=vintage_mode,
+                    api_override=vintage_api,
+                ),
                 debug=debug,
             )
             if vintage_llm is not None
@@ -121,7 +130,11 @@ class TTRPGFlow:
         self.protagonist = format_protagonist(pc)
         self.protagonist_name = (pc.get("name") or "").strip() or protagonist_name
 
-        self.cast_brief = format_cast(load_campaign_cast())
+        raw_cast = load_campaign_cast()
+        self.cast_brief = format_cast(raw_cast)
+        self.public_cast_brief = format_cast(raw_cast, include_secrets=False)
+        self.opening_situation = load_opening_situation()
+        self.premise_hook = load_premise_hook()
         self.character_profiles = load_character_profiles()
         self.game_state = game_state or self._new_game_state()
 
@@ -206,8 +219,11 @@ class TTRPGFlow:
         name_pool, style_cues = self._scene_samples()
         return {
             "campaign_premise": gs.campaign_premise or load_premise(),
+            "opening_situation": self.opening_situation,
+            "premise_hook": self.premise_hook,
             "protagonist": self.protagonist,
             "cast": self.cast_brief,
+            "public_cast": self.public_cast_brief,
             "name_pool": name_pool,
             "style_cues": style_cues,
             "scene_context": gs.location,
@@ -549,7 +565,7 @@ class TTRPGFlow:
         elif combat_event == "end":
             self.game_state.scene_type = "narrative"
             self.game_state.combat = None
-        elif self.game_state.scene_type == "opening":
+        elif self.game_state.scene_type in ("opening", "opening_scene", "session_start", "session_resume", "recap", "banter", "downtime", "camp"):
             self.game_state.scene_type = "narrative"
         return location is not None
 

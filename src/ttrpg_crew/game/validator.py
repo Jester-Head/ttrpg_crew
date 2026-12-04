@@ -47,9 +47,11 @@ class Violation:
 # Excludes stative and perception verbs (stand, see, hear) so GM scene framing passes.
 _AGENCY_VERBS = (
     r"(?:feels?|felt|thinks?|thought|knows?|knew|remembers?|realizes?|decides?|"
-    r"wants?|wishes?|grabs?|draws?|drew|swings?|strikes?|runs?|ran|walks?|steps?|"
-    r"reaches?|says?|said|repl(?:y|ies)|shouts?|whispers?|charges?|lunges?|"
-    r"attacks?|dodges?|chooses?|refuses?|agrees?)"
+    r"wants?|wishes?|grabs?|grips?|gripped|draws?|drew|swings?|strikes?|runs?|ran|"
+    r"walks?|steps?|reaches?|says?|said|repl(?:y|ies)|shouts?|whispers?|murmurs?|"
+    r"mutters?|asks?|answers?|charges?|lunges?|attacks?|dodges?|chooses?|refuses?|"
+    r"agrees?|stares?|stared|gazes?|gazed|sighs?|sighed|exhales?|exhaled|"
+    r"lets?\s+out|makes?\s+your\s+choice)"
 )
 
 _GM_PUPPET_VERB_RE = re.compile(r"\byou\s+(?:\w+\s+){0,1}" + _AGENCY_VERBS + r"\b", re.I)

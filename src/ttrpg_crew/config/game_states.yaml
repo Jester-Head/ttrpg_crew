@@ -8,6 +8,9 @@ gm:
   session_start: opening_scene
   session_resume: session_resume
   recap: session_resume
+  banter: banter
+  downtime: banter
+  camp: banter
   combat: combat
   narrative: narrative
   exploration: narrative
@@ -19,6 +22,9 @@ companion:
   session_start: opening_scene
   session_resume: session_resume
   recap: session_resume
+  banter: banter
+  downtime: banter
+  camp: banter
   combat: combat
   narrative: narrative
   exploration: narrative
@@ -30,6 +36,9 @@ manager:
   session_start: opening_scene
   session_resume: session_resume
   recap: session_resume
+  banter: banter
+  downtime: banter
+  camp: banter
   combat: combat
   narrative: narrative
   exploration: narrative

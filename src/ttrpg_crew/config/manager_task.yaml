@@ -74,6 +74,14 @@ opening_scene:
     - Usually select 0 companions and let the scene breathe. Choose exactly 1
       only if a single natural intro line genuinely belongs to that companion.
 
+banter:
+  description: >
+    Mode: party banter / downtime — companions talk with {{ protagonist_name }}
+    and each other.
+    - Leave gm_should_frame_first: false so the GM stays out of the banter.
+    - Pick 1-2 companions whose personalities play off each other or the player's
+      prompt.
+
 session_resume:
   description: >
     Mode: the session is resuming after a break.
@@ -104,6 +112,12 @@ model_tiers:
         GM always frames (gm_should_frame_first: true). Usually 0 companions;
         at most 1 natural intro line. Output only the JSON object.
 
+    banter:
+      description: >
+        Banter beat. Player: {{ player_input }}. Available: {{ available_speakers }}.
+        Set gm_should_frame_first: false and pick 1-2 companions to riff with the
+        player and each other. Output only the JSON object.
+
     session_resume:
       description: >
         Resume beat. Recap scene: {{ scene_context }}. Available: {{ available_speakers }}.
@@ -132,6 +146,11 @@ model_tiers:
     opening_scene:
       description: >
         Opening: GM frames. Usually 0 companions from {{ available_speakers }}.
+        Output only the JSON object.
+
+    banter:
+      description: >
+        Banter: gm_should_frame_first: false; 1-2 from {{ available_speakers }}.
         Output only the JSON object.
 
     session_resume:

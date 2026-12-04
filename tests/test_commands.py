@@ -60,8 +60,16 @@ def test_slash_status_sheet_and_help():
     assert status_res is not None
     assert "Test Courier" in status_res.text
     assert "Inspiration" in status_res.text
-    assert "Dreg: Fraying" in status_res.text
+    assert "Slope: Faded" in status_res.text
     assert "The Clade Closes In [2/4]" in status_res.text
+
+    banter_res = handle_slash_command("/banter", state)
+    assert banter_res is not None
+    assert state.scene_type == "banter"
+
+    resume_res = handle_slash_command("/resume", state)
+    assert resume_res is not None
+    assert state.scene_type == "session_resume"
 
     pc_sheet_res = handle_slash_command("/sheet", state)
     assert pc_sheet_res is not None

@@ -84,6 +84,17 @@ def test_select_speakers_opening_and_direct_address():
     assert direct.selected_speakers == ["ally_a"]
     assert direct.gm_should_frame_first is False
 
+    banter = select_speakers(
+        character_profiles=profiles,
+        game_state=state,
+        player_input="Quiet night, isn't it?",
+        recent_story="",
+        available_speakers=["ally_a", "ally_b"],
+        scene_type="banter",
+    )
+    assert banter.gm_should_frame_first is False
+    assert len(banter.selected_speakers) == 2
+
 
 def test_select_speakers_triggers_use_word_boundaries():
     profiles = _profiles()

@@ -534,3 +534,386 @@ def test_flow_kickoff_runs_tracker_before_deferred_vintage_batch(monkeypatch):
     assert beat.segments[1].text == '"Keep your collar fastened against the damp."'
     assert emitted == [s.text for s in beat.segments]
     assert "oil-lamp sways above the rain-slick wicket gate" in flow.transcript.visible_text()
+
+
+def test_liaison_directives_locked_terms_and_phase_guidance(monkeypatch):
+    calls = _fake_completion(
+        monkeypatch,
+        [
+            "Resonant Hester Lund sets the stalk-sheet down before Ledger Silas demands Council marks at the Veil turn."
+        ],
+    )
+    bridge = VintageBridge(LLMConfig(model="openai/vintage-test"))
+
+    assert "DUAL-MODEL LIAISON MODE" in bridge.liaison_directive("GM")
+    assert "DUAL-MODEL LIAISON MODE" in bridge.liaison_directive("ally_a")
+
+    gm_only = VintageBridge(
+        LLMConfig(model="openai/vintage-test"),
+        config=VintageConfig(scope="gm"),
+    )
+    assert gm_only.liaison_directive("GM") != ""
+    assert gm_only.liaison_directive("ally_a") == ""
+
+    draft = (
+        "Resonant Hester Lund places the stalk-sheet beside the keeping box while "
+        "Ledger Silas waits for Council marks before the next Veil turn. What do you do?"
+    )
+    terms = vintage_bridge.extract_locked_terms(draft)
+    assert "Council marks" in terms
+    assert "Veil turn" in terms
+    assert "stalk-sheet" in terms
+
+    res = bridge.render_gm(
+        draft,
+        protagonist_name="Abel Rowe",
+        game_state_name="opening_scene",
+    )
+    assert res.applied is True
+    _, user_prompt = calls[0]
+    assert "Scene phase (opening_scene):" in user_prompt
+    assert "Locked canon terms" in user_prompt
+    assert "Council marks" in user_prompt
+
+
+def test_format_cast_includes_state_and_gm_secret_and_opening_prompt_renders_situation():
+    from ttrpg_crew.prompts.prompt_loader import load_task_for_game_state
+    from ttrpg_crew.services.knowledge import format_cast
+
+    brief = format_cast(
+        [
+            {
+                "name": "Fellow Clara Moree",
+                "faction": "Sideric Clade",
+                "role": "patron",
+                "goal": "trace housed moments",
+                "state": "sent a stalk-sheet note",
+                "voice": "formal, exact",
+                "secret": "pursues private reassembly work",
+            }
+        ]
+    )
+    assert "current state: sent a stalk-sheet note" in brief
+    assert "[GM SECRET" in brief
+    assert "pursues private reassembly work" in brief
+
+    base_vars = {
+        "protagonist": "Abel Rowe",
+        "protagonist_name": "Abel Rowe",
+        "campaign_premise": "Gloamvere premise.",
+        "opening_situation": "Mary sits across from you with two untouched drinks.",
+        "cast": brief,
+        "party_members": "Agnes, Tom, Bera",
+        "scene_context": "The Residuum",
+        "session_recap": "",
+        "campaign_notes": "",
+    }
+    for tier in ("large", "medium", "small"):
+        rendered = load_task_for_game_state("gm", base_vars, "opening", tier=tier)
+        assert "Mary sits across from you with two untouched drinks." in rendered["description"]
+        banter = load_task_for_game_state(
+            "companion",
+            {
+                **base_vars,
+                "character_name": "Agnes",
+                "recent_story": "",
+                "player_input": "What do you think?",
+                "examples": [],
+                "beat_directives": "",
+            },
+            "banter",
+            tier=tier,
+        )
+        assert "banter" in banter["description"].lower()
+
+
+def test_load_vintage_config_reads_mode_and_api_toggles(monkeypatch):
+    monkeypatch.setenv("TTRPG_VINTAGE_MODE", "liaison")
+    monkeypatch.setenv("TTRPG_VINTAGE_API", "completion")
+    cfg = load_vintage_config()
+    assert cfg.mode == "liaison"
+    assert cfg.stylist_api == "completion"
+
+    overridden = load_vintage_config(mode_override="direct", api_override="chat")
+    assert overridden.mode == "direct"
+    assert overridden.stylist_api == "chat"
+
+    bad = load_vintage_config(mode_override="bogus", api_override="bogus")
+    assert bad.mode == "direct"
+    assert bad.stylist_api == "chat"
+
+
+def test_liaison_round_trip_with_completion_stylist_and_tag_preservation(monkeypatch):
+    brain = LLMConfig(model="openai/brain-test")
+    stylist = LLMConfig(model="openai/timecapsule-1.2b")
+    events: list[tuple[str, str]] = []
+
+    def _fake_json(llm, system, user, *, schema, name):
+        assert llm is brain
+        events.append(("in", user))
+        return (
+            '{"period_draft": "Mary sits across from you with two untouched drinks. '
+            'The pawnbroker Silas holds her iron keepsake box and wants stamped coin '
+            'before the next bell-turn.", '
+            '"term_map": [{"kavath": "Council marks", "period": "stamped coin"}, '
+            '{"kavath": "Veil turn", "period": "bell-turn"}]}'
+        )
+
+    def _fake_text(llm, prompt, *, max_tokens=None, stop=None):
+        assert llm is stylist
+        events.append(("stylist_completion", prompt))
+        return CompletionResult(
+            text=(
+                "Mary sits opposite at the damp table, two untouched glasses between you; "
+                "Silas the pawnbroker keeps her iron box and demands stamped coin ere the bell-turn."
+            ),
+            secs=0.2,
+            prompt_tokens=40,
+            completion_tokens=28,
+        )
+
+    def _fake_fit_back(llm, system="", user="", **kwargs):
+        assert llm is brain
+        events.append(("out", user))
+        return CompletionResult(
+            text=(
+                "Mary sits opposite at the damp table, two untouched glasses between you; "
+                "Ledger Silas holds her keeping box and demands Council marks before the next Veil turn."
+            ),
+            secs=0.3,
+            prompt_tokens=80,
+            completion_tokens=30,
+        )
+
+    monkeypatch.setattr(vintage_bridge, "json_completion", _fake_json)
+    monkeypatch.setattr(vintage_bridge, "text_completion", _fake_text)
+    monkeypatch.setattr(vintage_bridge, "run_completion", _fake_fit_back)
+
+    bridge = VintageBridge(
+        stylist,
+        brain_llm=brain,
+        config=VintageConfig(scope="all", mode="liaison", stylist_api="completion"),
+    )
+    res = bridge.render_gm(
+        "[LOCATION: The Residuum]\n"
+        "Mary sits across from you with two untouched drinks. Ledger Silas holds "
+        "her keeping box and wants Council marks before the next Veil turn.\n"
+        "What do you do?",
+        protagonist_name="Abel Rowe",
+        game_state_name="opening_scene",
+    )
+
+    assert res.applied is True
+    assert [tag for tag, _ in events] == ["in", "stylist_completion", "out"]
+    assert "Council marks -> stamped coin" in events[2][1]
+    assert "[LOCATION: The Residuum]" in res.text
+    assert "Council marks" in res.text
+    assert res.text.count("What do you do?") == 1
+
+
+def test_beat_runner_batches_liaison_phases_to_minimize_swaps(monkeypatch):
+    monkeypatch.setattr(session_log, "beat", lambda *args, **kwargs: None)
+    monkeypatch.setattr(session_log, "diag", lambda *args, **kwargs: None)
+
+    brain = LLMConfig(model="openai/brain-test")
+    stylist = LLMConfig(model="openai/gutenberg-12b")
+    order: list[str] = []
+
+    monkeypatch.setattr(
+        beat_runner,
+        "run_completion",
+        lambda *a, **kw: (
+            order.append("modern:GM"),
+            CompletionResult(
+                text="Mary waits by the wet boards for your answer. What do you do?",
+                secs=0.2,
+                prompt_tokens=50,
+                completion_tokens=15,
+            ),
+        )[1],
+    )
+    monkeypatch.setattr(
+        direct_companions,
+        "companion_prompt",
+        lambda **kw: (
+            AssembledPrompt(
+                messages=[{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+                itemization=PromptItemization(role_label="ally_a", total=10, available=1000, reserve=128),
+            ),
+            kw["merged_vars"]["character_name"],
+        ),
+    )
+    monkeypatch.setattr(
+        direct_companions,
+        "companion_call",
+        lambda *a, **kw: (
+            order.append("modern:ally_a"),
+            ('I eye the door. "Silas wants Council marks."', 0.1, 30, 10),
+        )[1],
+    )
+
+    def _fake_json(llm, system, user, *, schema, name):
+        label = "GM" if "Speaker: Game Master" in user else "ally_a"
+        order.append(f"brain:in:{label}")
+        return '{"period_draft": "Translated period draft.", "term_map": []}'
+
+    def _fake_run(llm, system="", user="", **kwargs):
+        if llm is stylist:
+            label = "GM" if "named NPC in third person" in user else "ally_a"
+            order.append(f"stylist:{label}")
+            styled = (
+                "Mary waits beside the damp boards for your reply."
+                if label == "GM"
+                else 'I glance toward the door. "Silas demands stamped coin."'
+            )
+            return CompletionResult(text=styled, secs=0.1, prompt_tokens=30, completion_tokens=15)
+        label = "GM" if "Output the edited, Kavath-accurate GM prose" in user else "ally_a"
+        order.append(f"brain:out:{label}")
+        fitted = (
+            "Mary waits beside the damp boards for your reply."
+            if label == "GM"
+            else 'I glance toward the door. "Silas demands Council marks."'
+        )
+        return CompletionResult(text=fitted, secs=0.1, prompt_tokens=30, completion_tokens=15)
+
+    monkeypatch.setattr(vintage_bridge, "json_completion", _fake_json)
+    monkeypatch.setattr(vintage_bridge, "run_completion", _fake_run)
+
+    bridge = VintageBridge(
+        stylist,
+        brain_llm=brain,
+        config=VintageConfig(scope="all", mode="liaison", stylist_api="chat"),
+    )
+    runner = beat_runner.PromptBackedBeatRunner(
+        gm_agent=_StubAgent(),
+        companion_agents={"ally_a": _StubAgent()},
+        companion_prompt_vars={"ally_a": {"character_name": "Agnes Osgood"}},
+        vintage_bridge=bridge,
+    )
+    monkeypatch.setattr(
+        runner,
+        "_assemble_gm_prompt",
+        lambda **kw: AssembledPrompt(
+            messages=[{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+            itemization=PromptItemization(role_label="GM", total=10, available=1000, reserve=128),
+        ),
+    )
+
+    beat = runner.run_beat(
+        game_state_name="narrative",
+        common_vars={
+            "campaign_premise": "",
+            "scene_context": "The Residuum",
+            "recent_story": "",
+            "player_input": "I ask Agnes.",
+            "campaign_notes": "",
+            "session_recap": "",
+            "combat_state": "",
+            "party_members": "Agnes Osgood",
+            "protagonist_name": "Abel Rowe",
+        },
+        selected_speakers=["ally_a"],
+        gm_intent="",
+        gm_should_frame_first=True,
+    )
+
+    assert order == [
+        "modern:GM",
+        "modern:ally_a",
+        "brain:in:GM",
+        "brain:in:ally_a",
+        "stylist:GM",
+        "stylist:ally_a",
+        "brain:out:GM",
+        "brain:out:ally_a",
+    ]
+    assert "damp boards" in beat.segments[0].text
+    assert "Council marks" in beat.segments[1].text
+
+
+def test_liaison_restores_mapped_terms_and_rejects_unmapped_placeholders(monkeypatch):
+    brain = LLMConfig(model="openai/brain-test")
+    stylist = LLMConfig(model="openai/gutenberg-12b")
+
+    monkeypatch.setattr(
+        vintage_bridge,
+        "json_completion",
+        lambda *a, **kw: (
+            '{"period_draft": "Silas refuses foundry coin.", '
+            '"term_map": [{"kavath": "Clade coin", "period": "foundry coin"}]}'
+        ),
+    )
+
+    replies = iter(
+        [
+            'I eye the door. "Silas will not touch foundry coins."',
+            'I eye the door. "Silas will not touch foundry coins — on my fire."',
+            'I eye the door. "Silas burns cinder-fuel all night."',
+            'I eye the door. "Silas burns cinder-fuel all night — on my fire."',
+        ]
+    )
+
+    monkeypatch.setattr(
+        vintage_bridge,
+        "run_completion",
+        lambda *a, **kw: CompletionResult(
+            text=next(replies), secs=0.1, prompt_tokens=20, completion_tokens=12
+        ),
+    )
+
+    bridge = VintageBridge(
+        stylist,
+        brain_llm=brain,
+        config=VintageConfig(scope="all", mode="liaison", stylist_api="chat"),
+    )
+    raw = 'I eye the door. "Silas will not touch Clade coin — on my fire."'
+    restored = bridge.render_companion(
+        raw,
+        label="agnes",
+        character_name="Agnes Osgood",
+        protagonist_name="Abel Rowe",
+    )
+    assert restored.applied is True
+    assert "Clade coin" in restored.text
+    assert "foundry" not in restored.text.lower()
+
+    leaked = bridge.render_companion(
+        raw,
+        label="agnes",
+        character_name="Agnes Osgood",
+        protagonist_name="Abel Rowe",
+    )
+    assert leaked.applied is False
+    assert "liaison_placeholder_leak" in leaked.fallback_reason
+    assert leaked.text == raw
+
+
+def test_public_cast_omits_secrets_and_validator_catches_npc_turned_into_you():
+    from ttrpg_crew.game.validator import audit
+    from ttrpg_crew.services.knowledge import format_cast
+
+    pub = format_cast(
+        [
+            {
+                "name": "Fellow Clara Moree",
+                "faction": "Sideric Clade",
+                "role": "patron",
+                "goal": "trace housed moments",
+                "state": "sent a stalk-sheet",
+                "voice": "formal",
+                "secret": "private reassembly work",
+            }
+        ],
+        include_secrets=False,
+    )
+    assert "sent a stalk-sheet" in pub
+    assert "GM SECRET" not in pub
+    assert "private reassembly" not in pub
+    assert "voice:" not in pub
+
+    violations = audit(
+        "GM",
+        'You stare at the stalk-sheet and let out a shaky breath. "The Conclave." What do you do?',
+        protagonist_name="Abel Rowe",
+    )
+    assert any(v.rule == "player_puppeteering" for v in violations)

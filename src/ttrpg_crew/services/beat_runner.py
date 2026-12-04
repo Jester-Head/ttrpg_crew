@@ -56,6 +56,7 @@ class _PendingVintageItem:
     protagonist_name: str
     companion_names: tuple[str, ...]
     prior_violations: list
+    game_state_name: str = "narrative"
 
 
 class PromptBackedBeatRunner:
@@ -136,6 +137,10 @@ class PromptBackedBeatRunner:
                     bucket="scene",
                 )
             )
+        if self.vintage_bridge is not None:
+            liaison = self.vintage_bridge.liaison_directive("GM")
+            if liaison:
+                scene_blocks.append(PromptBlock(role="system", content=liaison, bucket="scene"))
 
         injections: list[PromptBlock] = []
         if scene_memory:
@@ -226,6 +231,8 @@ class PromptBackedBeatRunner:
         )
 
         beat_vars = {
+            "opening_situation": "",
+            "premise_hook": "",
             "protagonist": "",
             "cast": "",
             "name_pool": "",
@@ -289,6 +296,7 @@ class PromptBackedBeatRunner:
                 prior_companion_lines=prior_companion_lines,
                 on_segment=live_on_segment,
                 queue_vintage=batch_vintage,
+                game_state_name=game_state_name,
             )
             if segment is not None:
                 said.append(f"GM: {segment.text}")
@@ -339,6 +347,7 @@ class PromptBackedBeatRunner:
                 prior_companion_lines=prior_companion_lines,
                 on_segment=live_on_segment,
                 queue_vintage=batch_vintage,
+                game_state_name=game_state_name,
             )
             if segment is not None and not is_observes_only(segment.text):
                 said.append(f"{name}: {segment.text}")
@@ -375,16 +384,45 @@ class PromptBackedBeatRunner:
         start = time.perf_counter()
         rendered_companion_lines: list[str] = []
 
-        for item in pending:
+        liaison_packets: dict[int, Any] = {}
+        if self.vintage_bridge is not None and self.vintage_bridge.uses_liaison:
+            # Batch Translate IN (brain), then Stylist, then Fit-Back OUT (brain) to minimize VRAM swaps.
+            for idx, item in enumerate(pending):
+                if self.vintage_bridge.handles(item.label):
+                    pkt = self.vintage_bridge.prepare_liaison(
+                        item.raw_text,
+                        label=item.label,
+                        character_name=item.character_name,
+                        profile=self.companion_prompt_vars.get(item.label),
+                        protagonist_name=item.protagonist_name,
+                        companion_names=item.companion_names,
+                        prior_violations=item.prior_violations,
+                        game_state_name=item.game_state_name,
+                    )
+                    liaison_packets[idx] = pkt
+                    if not pkt.skip_reason:
+                        self._diag(f"[liaison-in] {item.label}: {pkt.period_draft}")
+            for idx, pkt in liaison_packets.items():
+                liaison_packets[idx] = self.vintage_bridge.run_liaison_stylist(pkt)
+                if pkt.styled_text:
+                    self._diag(f"[liaison-style] {pkt.label}: {pkt.styled_text}")
+
+        for idx, item in enumerate(pending):
             seg = beat.segments[item.segment_index]
             is_gm = item.label == "GM"
             if self.vintage_bridge is not None and self.vintage_bridge.handles(item.label):
-                if is_gm:
+                if idx in liaison_packets:
+                    v_res = self.vintage_bridge.finish_liaison(
+                        liaison_packets[idx],
+                        prior_companion_lines=rendered_companion_lines,
+                    )
+                elif is_gm:
                     v_res = self.vintage_bridge.render_gm(
                         item.raw_text,
                         protagonist_name=item.protagonist_name,
                         companion_names=item.companion_names,
                         prior_violations=item.prior_violations,
+                        game_state_name=item.game_state_name,
                     )
                 else:
                     v_res = self.vintage_bridge.render_companion(
@@ -396,6 +434,7 @@ class PromptBackedBeatRunner:
                         companion_names=item.companion_names,
                         prior_companion_lines=rendered_companion_lines,
                         prior_violations=item.prior_violations,
+                        game_state_name=item.game_state_name,
                     )
                 if v_res.applied:
                     if is_gm:
@@ -455,6 +494,7 @@ class PromptBackedBeatRunner:
         prior_companion_lines: list[str],
         on_segment: Callable[[BeatSegment], None] | None,
         queue_vintage: bool = False,
+        game_state_name: str = "narrative",
     ) -> BeatSegment | None:
         self._diag(f"[output] {label}: {text}")
         is_gm = label == "GM"
@@ -529,6 +569,7 @@ class PromptBackedBeatRunner:
                     protagonist_name=protagonist_name,
                     companion_names=companion_names,
                     prior_violations=list(violations),
+                    game_state_name=game_state_name,
                 )
             )
         if segment and on_segment is not None:
@@ -643,6 +684,10 @@ class PromptBackedBeatRunner:
             lines.append(directive("also_speaking", others=", ".join(others)))
         if others or said_lines:
             lines.append(directive("anti_echo", name=name))
+        if self.vintage_bridge is not None:
+            liaison = self.vintage_bridge.liaison_directive(speaker_id)
+            if liaison:
+                lines.append(liaison)
         return "\n".join(lines) if len(lines) > 1 else ""
 
     def _edit_output(

@@ -35,6 +35,7 @@ def companion_prompt(
     name = str(merged_vars.get("character_name", "the companion"))
     directives_text = str(merged_vars.get("beat_directives") or "").strip()
     scene_memory = str(merged_vars.get("scene_memory") or "").strip()
+    public_cast = str(merged_vars.get("public_cast") or "").strip()
 
     render_vars = {
         **merged_vars,
@@ -49,6 +50,15 @@ def companion_prompt(
         PromptBlock(role="system", content=format_system_prompt(agent), bucket="prefix"),
         PromptBlock(role="system", content=sections["static_rules"], bucket="prefix"),
     ]
+    scene_blocks: list[PromptBlock] = []
+    if public_cast:
+        scene_blocks.append(
+            PromptBlock(
+                role="system",
+                content=f"Known local figures (stay consistent with these facts):\n{public_cast}",
+                bucket="scene",
+            )
+        )
     injections: list[PromptBlock] = []
     if scene_memory:
         injections.append(
@@ -74,6 +84,7 @@ def companion_prompt(
 
     assembled = assemble_prompt(
         prefix_blocks=prefix_blocks,
+        scene_blocks=scene_blocks,
         history=history_turns,
         tail_blocks=[PromptBlock(role="user", content="\n\n".join(tail_parts), bucket="tail")],
         injections=injections,

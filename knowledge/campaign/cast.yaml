@@ -7,40 +7,44 @@ cast:
     role: patron
     drives_clock: none
     goal: >
-      Get the stolen Tinctura of her dead sister to the Spiritus Conclave to be
-      given a vessel, before the Siderian Clade reclaims and refines it.
+      Get a stolen housed moment of her dead sister to the Myelin Conclave to be
+      safely housed before the Sideric Clade strips it on a refining bench.
     voice: breathless, frightened, grateful to the point of tears
-    state: hunted and out of time. She is the "stranger" of the opening scene
+    state: hunted and out of time; seated across from the player at The Residuum
 
-  - name: Damian Frost
+  - name: Factor Damian Frost
     ancestry: Human
-    faction: Siderian Clade (Logician, Command track)
+    faction: Sideric Clade (Engineer track)
     role: antagonist
     drives_clock: The Clade Closes In
     goal: >
-      Recover the flagged memory and the courier who moved it, and close the
-      breach quietly before it becomes a Command embarrassment.
-    voice: precise, unhurried, bloodless; calls sentiment "inefficient fuel"
-    state: assembling a recovery sweep, authorizing Vigil constructs
+      Recover the flagged vial and the courier who moved it quietly without
+      triggering a Census hearing or Conclave defilement complaint.
+    voice: precise, unhurried, briskly practical; calls sentiment "inefficient fuel"
+    state: tracking the missing vial along the bridges via bribed Census clerks
 
   - name: Aphreith Breezejumper
-    ancestry: Katari
-    faction: Hollow Flame (Fracturer)
+    ancestry: Human
+    faction: Hollow Flame
     role: recruiter
     drives_clock: The Hollow Flame's Patience
     goal: >
-      Win the player's cross-faction courier access to crack a sealed Old Blood
-      vault, offering shelter from the Clade as the price of cooperation.
-    voice: warm, persuasive, idealistic with a blade under it
-    state: shadowing the player, making escalating offers
+      Win the player's cross-district courier routes to shelter unclaimed
+      Hollowed from Census collection, offering Dredge-Canals refuge in return.
+    voice: warm, persuasive, idealistic with a practical edge
+    state: shadowing the player around the Unmoored Commons
 
-  - name: Clara Moree
+  - name: Fellow Clara Moree
     ancestry: Human
-    faction: Siderian Clade (Fellow, Scholar track)
+    faction: Sideric Clade (Scholar track; Census STATUS Lapsed)
     role: ally
     drives_clock: none
     goal: >
-      Continue her Calcination-reversal research; she is the only person to come
-      back from the Dreg, and the player's one real hope against the Fraying.
-    voice: careful, weary, guardedly hopeful
-    state: indispensable to Command yet distrusted by her own track; hard to reach
+      Have discreet freelancers trace scattered housed moments across the three
+      halls, paying promptly in Clade coin or paid recovery.
+    voice: formal, guarded, exact; takes notes openly on whomever she addresses
+    state: publicly known as the only Dreg ever to recover; hard to reach
+    secret: >
+      Privately pursues memory reassembly through individual contacts while
+      keeping her notes out of the Directors' Locked Archive; never reveals why
+      she wants a piece until trusted.

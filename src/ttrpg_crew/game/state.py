@@ -36,7 +36,7 @@ class CharacterState:
     dead: bool = False
     exhaustion: int = 0  # SRD 5.2.1: 0..6 (6 = dead)
     heroic_inspiration: bool = False
-    # Kavath hook: Dreg Condition stage (0 = none, 1 = Fraying, 2 = Eroding, 3 = Calcined).
+    # Kavath Slope ladder rung (0 = Sound, 1 = Faded, 2 = Lapsed, 3 = Hollowed, 4 = Dreg).
     dreg_stage: int = 0
 
     def __post_init__(self) -> None:
@@ -49,7 +49,7 @@ class CharacterState:
         self.exhaustion = max(0, min(6, int(self.exhaustion)))
         if self.exhaustion >= 6:
             self.dead = True
-        self.dreg_stage = max(0, min(3, int(self.dreg_stage)))
+        self.dreg_stage = max(0, min(4, int(self.dreg_stage)))
 
     def apply_damage(self, amount: int, *, critical: bool = False) -> int:
         """Apply damage (temp HP first), returning HP lost from current_hp."""

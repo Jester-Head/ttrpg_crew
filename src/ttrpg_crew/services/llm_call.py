@@ -291,3 +291,50 @@ def json_completion(
         if text:
             return text
     return ""
+
+
+def text_completion(
+    llm: Any,
+    prompt: str,
+    *,
+    max_tokens: int | None = None,
+    stop: list[str] | None = None,
+) -> CompletionResult:
+    """Call OpenAI-compatible /v1/completions for base/non-chat models."""
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    import litellm
+
+    if hasattr(litellm, "suppress_debug_info"):
+        litellm.suppress_debug_info = True
+
+    params: dict[str, Any] = {}
+    for attr in ("temperature", "top_p", "frequency_penalty", "presence_penalty", "timeout"):
+        value = getattr(llm, attr, None)
+        if value is not None:
+            params[attr] = value
+    resolved_max = max_tokens if max_tokens is not None else getattr(llm, "max_tokens", None)
+    if resolved_max is not None:
+        params["max_tokens"] = int(resolved_max)
+    if stop:
+        params["stop"] = list(stop)
+
+    start = time.perf_counter()
+    resp = litellm.text_completion(
+        model=getattr(llm, "model", None),
+        api_base=getattr(llm, "base_url", None),
+        api_key=getattr(llm, "api_key", None),
+        prompt=prompt,
+        **params,
+    )
+    pt, ct, cached = _extract_usage(resp)
+    choice = resp.choices[0]
+    raw = getattr(choice, "text", None)
+    if raw is None and isinstance(choice, dict):
+        raw = choice.get("text", "")
+    return CompletionResult(
+        text=strip_thinking(str(raw or "")),
+        secs=time.perf_counter() - start,
+        prompt_tokens=pt or None,
+        completion_tokens=ct or None,
+        cached_prompt_tokens=cached or None,
+    )

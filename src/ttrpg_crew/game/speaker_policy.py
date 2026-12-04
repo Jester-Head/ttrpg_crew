@@ -50,10 +50,17 @@ _SITUATION_KEYWORDS: dict[str, tuple[str, ...]] = {
     "combat": ("attack", "fight", "blade", "strike", "enemy", "guard", "ambush", "draw", "shoot", "flee"),
     "social": ("talk", "persuade", "convince", "noble", "reputation", "plead", "lie", "charm", "weep", "comfort", "beg"),
     "investigation": ("search", "examine", "look", "inspect", "study", "clue", "trace", "lock", "pick", "sneak", "hide", "steal", "vault", "quiet"),
-    "negotiation": ("deal", "bargain", "price", "pay", "trade", "offer", "debt", "owe", "coin"),
+    "negotiation": ("deal", "bargain", "price", "pay", "trade", "offer", "debt", "owe", "coin", "mark", "marks", "pawn", "rent"),
     "moral_dilemma": ("choice", "decide", "spare", "betray", "sacrifice", "refuse", "grief", "mercy", "help", "save", "suffer"),
-    "memory": ("memory", "tinctura", "vial", "extract", "refine", "calcine", "fray", "dreg", "quintessa"),
-    "supernatural": ("veil", "spirit", "spiritus", "thin spot", "drift", "ghost", "rite"),
+    "memory": (
+        "memory", "wash", "moment", "face", "dross", "vial", "extract", "refine",
+        "assay", "slide", "faded", "lapsed", "hollowed", "dreg", "keeping box",
+        "graft", "stalk", "fray", "render", "rendering",
+    ),
+    "supernatural": (
+        "veil", "spirit", "temper", "despair", "rage", "bliss", "terror",
+        "thin spot", "drift", "rite", "ward", "consonance", "mnemonics", "bone",
+    ),
 }
 
 
@@ -127,6 +134,7 @@ def _score_companion(
 
 
 _OPENING_STATES = {"opening", "opening_scene", "session_start", "session_resume", "recap"}
+_BANTER_STATES = {"banter", "downtime", "camp"}
 
 
 def select_speakers(
@@ -148,6 +156,42 @@ def select_speakers(
         )
 
     player_lower = player_input.lower()
+
+    if scene_type in _BANTER_STATES:
+        cfg = _selection_config()
+        addressed = find_direct_address(character_profiles, available_speakers, player_lower)
+        chosen: list[str] = []
+        if addressed:
+            chosen.append(addressed[0])
+        weights = cfg["weights"]
+        recent_penalty = cfg["recent_penalty"]
+        text = f"{player_lower}\n{recent_story[-600:].lower()}"
+        situations = detect_situations(text)
+        remaining = [cid for cid in available_speakers if cid not in chosen]
+        scored = [
+            (
+                cid,
+                _score_companion(
+                    _selection_meta(character_profiles.get(cid, {})),
+                    getattr(game_state.characters.get(cid), "recent_turns", 0),
+                    text,
+                    situations,
+                    weights,
+                    recent_penalty,
+                ),
+            )
+            for cid in remaining
+        ]
+        scored.sort(key=lambda pair: pair[1], reverse=True)
+        for cid, _ in scored:
+            if len(chosen) >= cfg["max_speakers"]:
+                break
+            chosen.append(cid)
+        return ModeratorSelection(
+            selected_speakers=chosen,
+            gm_should_frame_first=False,
+            gm_intent="Party banter — companions talk among themselves and with the player.",
+        )
 
     addressed = find_direct_address(character_profiles, available_speakers, player_lower)
     if addressed:

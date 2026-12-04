@@ -103,39 +103,41 @@ personality_prompts:
     prompt: "A quirk or habit:"
 
 factions:
-  - key: spiritus_conclave
-    name: Spiritus Conclave
-    description: "Religious order ministering to the dead and brokering memory as sacrament"
+  - key: myelin_conclave
+    name: Myelin Conclave
+    description: "Artisan guild lining every vessel and housing moments in crafted goods"
   - key: old_blood_council
     name: Old Blood Council
-    description: "Aristocratic families hoarding ancestral memories in private vaults"
-  - key: siderian_clade
-    name: Siderian Clade
-    description: "Industrial power refining memory into fuel and product"
+    description: "Founding noble houses vaulting whole lives, lending faces, and setting rents"
+  - key: sideric_clade
+    name: Sideric Clade
+    description: "Scholars, engineers, and physicians refining Dross fuel/blanks and selling grafts and recovery"
+  - key: census
+    name: The Census
+    description: "Procedural civil government running assays, clockwork patrols, Couriers, Wellkeepers, and Bargemen"
   - key: hollow_flame
     name: The Hollow Flame
-    description: "Hidden movement working against the memory trade from below"
+    description: "Dredge-Canals movement sheltering unclaimed Hollowed and Dregs"
 
 kavath_hooks:
   "1":
     description: "Sold too many memories - can't remember childhood"
     text: "You sold too many memories and can't remember your childhood"
   "2":
-    description: "Carry a debt in memories you can never repay"
-    text: "You carry a debt in memories that you can never repay"
+    description: "Carry a debt in Council marks you can barely cover"
+    text: "You carry a hall-day debt in Council marks you can barely cover"
   "3":
-    # TODO(canon): decide whether True Names exist or replace with Quintessa.
-    description: "Family member's True Name was stolen"
-    text: "A family member's True Name was stolen"
+    description: "A loved one's keeping box was forfeited on hall day"
+    text: "A loved one's keeping box was forfeited on hall day"
   "4":
-    description: "Witnessed something terrible at a memory refinery"
-    text: "You witnessed something terrible at a Siderian Clade refinery"
+    description: "Witnessed something terrible at a Loud Quays refinery"
+    text: "You witnessed something terrible at a Sideric Clade refinery"
   "5":
-    description: "The Veil speaks to you in dreams"
-    text: "The Veil speaks to you in dreams"
+    description: "Woke from a cellar nightmare that was not your own"
+    text: "You woke from a bone-cellar dream that did not belong to you"
   "6":
-    description: "Being hunted by a faction"
-    text: "You're being hunted by a faction"
+    description: "Flagged for a contested Census assay"
+    text: "You have been flagged for a contested Census assay"
     requires_input: "faction"
   "7":
     description: "Other (describe)"
