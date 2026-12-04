@@ -132,6 +132,10 @@ def _companion_voice_res(name: str) -> tuple[re.Pattern, ...]:
     n = "(?:" + "|".join(re.escape(alias) for alias in aliases) + ")"
     return (
         re.compile(rf"\b{n}\b[,\s]+(?:\w+\s+){{0,3}}{_COMPANION_VOICE_VERBS}\b", re.I),
+        re.compile(
+            rf"(?:^|[.!?\n])\s*{n},\s+[^.!?\n,]{{1,80}},\s+(?:\w+\s+){{0,2}}{_COMPANION_VOICE_VERBS}\b",
+            re.M | re.I,
+        ),
         re.compile(rf"\b{n}['’]s\s+(?:\w+\s+){{0,2}}{_COMPANION_BODY_NOUNS}\b", re.I),
         re.compile(rf"\b{n}\b[^.!?\n]{{0,40}}[\"“]", re.I),
         re.compile(rf"^\s*{n}\s*:", re.M | re.I),

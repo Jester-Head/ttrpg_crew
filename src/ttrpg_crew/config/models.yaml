@@ -46,6 +46,15 @@ llm:
     temperature: 0.3
   tracker:
     temperature: 0.3
+  vintage:
+    temperature: 0.7
+
+vintage:
+  scope: all
+  max_length_ratio: 2.5
+  max_length_pad: 120
+  min_length_ratio: 0.25
+  min_length_floor: 80
 
 scene_tracker:
   enabled: true

@@ -48,7 +48,6 @@ from ttrpg_crew.services.character_registry import (
     build_all_character_prompt_vars,
     load_character_profiles,
 )
-from ttrpg_crew.services.llm_call import json_completion
 from ttrpg_crew.services.knowledge import (
     ensure_indexed,
     format_cast,
@@ -64,6 +63,8 @@ from ttrpg_crew.services.knowledge import (
     sample_style_cues,
     search_knowledge,
 )
+from ttrpg_crew.services.llm_call import json_completion
+from ttrpg_crew.services.vintage_bridge import VintageBridge, load_vintage_config
 from ttrpg_crew.tools.knowledge_tool import (
     KNOWLEDGE_TOOL_HANDLERS,
     SEARCH_WORLD_KNOWLEDGE_SPEC,
@@ -83,6 +84,8 @@ class TTRPGFlow:
         manager_llm: Any = None,
         editor_llm: Any = None,
         tracker_llm: Any = None,
+        vintage_llm: Any = None,
+        vintage_scope: str | None = None,
         protagonist_name: str = "Player",
         debug: bool = False,
         use_llm_moderator: bool = False,
@@ -95,6 +98,16 @@ class TTRPGFlow:
         self.manager_llm = manager_llm or llm
         self.editor_llm = editor_llm or llm
         self.tracker_llm = tracker_llm or self.manager_llm
+        self.vintage_llm = vintage_llm
+        self.vintage_bridge = (
+            VintageBridge(
+                vintage_llm,
+                config=load_vintage_config(scope_override=vintage_scope),
+                debug=debug,
+            )
+            if vintage_llm is not None
+            else None
+        )
         self.transcript = Transcript()
         self._token_counter = TokenCounter()
         self._budget_config = load_context_budget_config()
@@ -391,7 +404,6 @@ class TTRPGFlow:
             selection.gm_should_frame_first = True
         moderator_secs = time.perf_counter() - moderator_start
 
-        # Attach native knowledge-lookup tool on large tier when the index is ready.
         gm_tools: list[dict[str, Any]] = []
         gm_handlers: dict[str, Any] = {}
         if self.tier in (None, "large") and self.knowledge_ready:
@@ -422,6 +434,7 @@ class TTRPGFlow:
             llm=self.llm,
             companion_llm=self.companion_llm,
             editor_llm=self.editor_llm,
+            vintage_bridge=self.vintage_bridge,
             debug=self.debug,
         )
 
@@ -445,6 +458,7 @@ class TTRPGFlow:
             gm_should_frame_first=selection.gm_should_frame_first,
         )
 
+        use_deferred_vintage = self.vintage_bridge is not None
         beat_call_start = time.perf_counter()
         result = runner.run_beat(
             game_state_name=self.game_state.scene_type,
@@ -460,6 +474,7 @@ class TTRPGFlow:
             budget_config=self._budget_config,
             token_counter=self._token_counter,
             on_segment=on_segment,
+            defer_vintage=use_deferred_vintage,
         )
         beat_secs = time.perf_counter() - beat_call_start
 
@@ -473,9 +488,6 @@ class TTRPGFlow:
         self.game_state.beat_count += 1
 
         self._update_turn_counts(selection.selected_speakers)
-        if player_input.strip():
-            self.transcript.append(self.protagonist_name, player_input.strip())
-        self.transcript.append("GM", str(result))
         tagged_location = self._advance_scene(result)
 
         tracker_start = time.perf_counter()
@@ -488,12 +500,21 @@ class TTRPGFlow:
             result.suggested_actions = []
         tracker_secs = time.perf_counter() - tracker_start
 
+        vintage_secs = 0.0
+        if use_deferred_vintage:
+            vintage_secs = runner.apply_vintage_pass(result, on_segment=on_segment)
+
+        if player_input.strip():
+            self.transcript.append(self.protagonist_name, player_input.strip())
+        self.transcript.append("GM", str(result))
+
         n_speakers = len(selection.selected_speakers)
         gm_calls = 1 if selection.gm_should_frame_first else 0
+        vintage_note = f"  vintage={vintage_secs:.1f}s" if use_deferred_vintage else ""
         timing = (
             f"[timing] moderator={moderator_secs:.1f}s  "
             f"beat={beat_secs:.1f}s ({gm_calls} GM + {n_speakers} companions)  "
-            f"tracker={tracker_secs:.1f}s  "
+            f"tracker={tracker_secs:.1f}s{vintage_note}  "
             f"total={time.perf_counter() - beat_start:.1f}s"
         )
         # Always write timing to the debug log for scripts/eval_models.py.

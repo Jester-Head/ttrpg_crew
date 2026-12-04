@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+import time
 from typing import Any, Callable, Mapping, Sequence
 
 from ttrpg_crew import session_log
@@ -34,6 +36,7 @@ from ttrpg_crew.prompts.prompt_loader import (
 from ttrpg_crew.services import direct_companions
 from ttrpg_crew.services.agent_factory import build_agent, format_system_prompt
 from ttrpg_crew.services.llm_call import run_completion
+from ttrpg_crew.services.vintage_bridge import VintageBridge, is_observes_only
 
 
 def _task_user_prompt(task_config: dict[str, Any]) -> str:
@@ -42,6 +45,17 @@ def _task_user_prompt(task_config: dict[str, Any]) -> str:
     if expected:
         parts.append("Output: " + expected)
     return "\n\n".join(p for p in parts if p)
+
+
+@dataclass
+class _PendingVintageItem:
+    segment_index: int
+    label: str
+    raw_text: str
+    character_name: str
+    protagonist_name: str
+    companion_names: tuple[str, ...]
+    prior_violations: list
 
 
 class PromptBackedBeatRunner:
@@ -55,6 +69,7 @@ class PromptBackedBeatRunner:
         llm: Any = None,
         companion_llm: Any = None,
         editor_llm: Any = None,
+        vintage_bridge: VintageBridge | None = None,
         auto_retry: bool = True,
         debug: bool = False,
     ):
@@ -65,8 +80,13 @@ class PromptBackedBeatRunner:
         self.llm = llm
         self.companion_llm = companion_llm if companion_llm is not None else llm
         self.editor_llm = editor_llm if editor_llm is not None else llm
+        self.vintage_bridge = vintage_bridge
         self.auto_retry = auto_retry
         self.debug = debug
+        self._pending_vintage: list[_PendingVintageItem] = []
+        self._pending_timings: list[tuple[str, float]] = []
+        self._pending_player_input: str = ""
+        self._beat_logged: bool = False
 
     def _assemble_gm_prompt(
         self,
@@ -187,9 +207,16 @@ class PromptBackedBeatRunner:
         budget_config: ContextBudgetConfig | None = None,
         token_counter: TokenCounter | None = None,
         on_segment: Callable[[BeatSegment], None] | None = None,
+        defer_vintage: bool = False,
     ) -> Beat:
         stance_hints = stance_hints or {}
         timings: list[tuple[str, float]] = []
+        self._pending_vintage = []
+        self._pending_timings = timings
+        self._pending_player_input = str(common_vars.get("player_input") or "")
+        self._beat_logged = False
+        batch_vintage = self.vintage_bridge is not None
+        live_on_segment = None if batch_vintage else on_segment
 
         player_input = str(common_vars.get("player_input") or "")
         protagonist_name = str(common_vars.get("protagonist_name") or "Player")
@@ -260,7 +287,8 @@ class PromptBackedBeatRunner:
                 protagonist_name=protagonist_name,
                 companion_names=companion_names,
                 prior_companion_lines=prior_companion_lines,
-                on_segment=on_segment,
+                on_segment=live_on_segment,
+                queue_vintage=batch_vintage,
             )
             if segment is not None:
                 said.append(f"GM: {segment.text}")
@@ -309,18 +337,112 @@ class PromptBackedBeatRunner:
                 protagonist_name=protagonist_name,
                 companion_names=companion_names,
                 prior_companion_lines=prior_companion_lines,
-                on_segment=on_segment,
+                on_segment=live_on_segment,
+                queue_vintage=batch_vintage,
             )
-            if segment is not None and not segment.text.lower().startswith("[observes"):
+            if segment is not None and not is_observes_only(segment.text):
                 said.append(f"{name}: {segment.text}")
                 companion_said.append(f"{name}: {segment.text}")
+
+        if batch_vintage:
+            if defer_vintage:
+                return beat
+            self.apply_vintage_pass(beat, on_segment=on_segment)
+            return beat
 
         if timings:
             parts = "  ".join(f"{label}={secs:.1f}s" for label, secs in timings)
             self._diag(f"[timing] beat breakdown: {parts}")
 
+        self._beat_logged = True
         session_log.beat(player_input.strip() or "Opening", str(beat))
         return beat
+
+    def apply_vintage_pass(
+        self,
+        beat: Beat,
+        *,
+        on_segment: Callable[[BeatSegment], None] | None = None,
+    ) -> float:
+        """Run queued vintage rewrites in one contiguous batch, emit segments, and log the beat."""
+        if self._beat_logged:
+            return 0.0
+        pending = list(self._pending_vintage)
+        self._pending_vintage = []
+        timings = self._pending_timings
+        player_input = self._pending_player_input
+
+        start = time.perf_counter()
+        rendered_companion_lines: list[str] = []
+
+        for item in pending:
+            seg = beat.segments[item.segment_index]
+            is_gm = item.label == "GM"
+            if self.vintage_bridge is not None and self.vintage_bridge.handles(item.label):
+                if is_gm:
+                    v_res = self.vintage_bridge.render_gm(
+                        item.raw_text,
+                        protagonist_name=item.protagonist_name,
+                        companion_names=item.companion_names,
+                        prior_violations=item.prior_violations,
+                    )
+                else:
+                    v_res = self.vintage_bridge.render_companion(
+                        item.raw_text,
+                        label=item.label,
+                        character_name=item.character_name,
+                        profile=self.companion_prompt_vars.get(item.label),
+                        protagonist_name=item.protagonist_name,
+                        companion_names=item.companion_names,
+                        prior_companion_lines=rendered_companion_lines,
+                        prior_violations=item.prior_violations,
+                    )
+                if v_res.applied:
+                    if is_gm:
+                        visible = strip_speaker_label(v_res.text, "GM")
+                        visible, _, _ = extract_scene_tags(visible)
+                        visible, _ = extract_roll_tag(visible)
+                        visible, prompt = extract_closing_prompt(visible)
+                        if prompt and not beat.closing_prompt:
+                            beat.closing_prompt = prompt
+                        if visible.strip():
+                            seg = BeatSegment("GM", "GM", visible.strip())
+                            beat.segments[item.segment_index] = seg
+                    else:
+                        visible = strip_speaker_label(v_res.text, item.character_name).strip()
+                        if visible:
+                            seg = BeatSegment(item.label, item.character_name, visible)
+                            beat.segments[item.segment_index] = seg
+                    tps = (
+                        v_res.completion_tokens / v_res.secs
+                        if (v_res.completion_tokens and v_res.secs)
+                        else 0.0
+                    )
+                    self._diag(
+                        f"[vintage] {item.label}  prompt={v_res.prompt_tokens or 0}  "
+                        f"completion={v_res.completion_tokens or 0}  {v_res.secs:.1f}s  {tps:.1f} tok/s"
+                    )
+                    self._diag(f"[vintage-output] {item.label}: {v_res.text}")
+                elif v_res.fallback_reason and v_res.fallback_reason not in ("out_of_scope", "observes"):
+                    self._diag(f"[vintage] {item.label}  fallback={v_res.fallback_reason}")
+                if v_res.secs > 0:
+                    timings.append((f"{item.label}:vintage", v_res.secs))
+
+            if not is_gm:
+                rendered_companion_lines.append(seg.text)
+            if on_segment is not None:
+                try:
+                    on_segment(seg)
+                except Exception as exc:
+                    self._diag(f"[segment] on_segment callback failed: {exc}")
+
+        if timings:
+            parts = "  ".join(f"{label}={secs:.1f}s" for label, secs in timings)
+            self._diag(f"[timing] beat breakdown: {parts}")
+
+        self._beat_logged = True
+        session_log.beat(player_input.strip() or "Opening", str(beat))
+        return time.perf_counter() - start
 
     def _process_output(
         self,
@@ -332,6 +454,7 @@ class PromptBackedBeatRunner:
         companion_names: tuple[str, ...],
         prior_companion_lines: list[str],
         on_segment: Callable[[BeatSegment], None] | None,
+        queue_vintage: bool = False,
     ) -> BeatSegment | None:
         self._diag(f"[output] {label}: {text}")
         is_gm = label == "GM"
@@ -383,8 +506,9 @@ class PromptBackedBeatRunner:
                     if len(remaining) < len(violations):
                         text = edited
                         fixed = len(violations) - len(remaining)
+                        violations = remaining
                         self._diag(
-                            f"[audit] {label}: editor fixed {fixed}/{len(violations)} issue(s)"
+                            f"[audit] {label}: editor fixed {fixed}/{fixed + len(remaining)} issue(s)"
                         )
                     else:
                         self._diag(f"[audit] {label}: editor no better, kept original")
@@ -395,6 +519,18 @@ class PromptBackedBeatRunner:
             prior_companion_lines.append(text)
 
         segment = self._build_segment(label, text, beat)
+        if segment and queue_vintage:
+            self._pending_vintage.append(
+                _PendingVintageItem(
+                    segment_index=len(beat.segments) - 1,
+                    label=label,
+                    raw_text=text,
+                    character_name=character_name,
+                    protagonist_name=protagonist_name,
+                    companion_names=companion_names,
+                    prior_violations=list(violations),
+                )
+            )
         if segment and on_segment is not None:
             try:
                 on_segment(segment)

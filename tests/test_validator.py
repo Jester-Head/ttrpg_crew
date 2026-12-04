@@ -138,3 +138,21 @@ def test_audit_gm_flags_fabricated_rolls_and_allows_roll_tags():
     rules = _rules(audit_gm(tagged))
     assert "gm_fabricated_roll" not in rules
     assert "missing_prompt" not in rules
+
+
+def test_audit_gm_flags_companion_voicing_across_appositive_clause():
+    voiced = (
+        "Alice Mercer, the quiet locksmith who knows every alley by the wharf, "
+        'whispers, "Keep clear of the gate." What do you do?'
+    )
+    assert "gm_speaks_for_companion" in _rules(
+        audit_gm(voiced, companions=("Alice Mercer",))
+    )
+
+    allowed = (
+        "The clerk glances at Alice Mercer, his old neighbour, and sighs heavily. "
+        "Alice Mercer stands by the door. What do you do?"
+    )
+    assert "gm_speaks_for_companion" not in _rules(
+        audit_gm(allowed, companions=("Alice Mercer",))
+    )

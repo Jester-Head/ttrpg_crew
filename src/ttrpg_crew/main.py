@@ -42,12 +42,13 @@ def _get_json(url: str):
         return None
 
 
-def detect_loaded_model(base_url: str) -> str | None:
+def detect_loaded_model(base_url: str, *, exclude: str | None = None) -> str | None:
     """Return the chat model currently loaded in the local server, or None.
 
     Prefers LM Studio's /api/v0/models because /v1/models lists unloaded
     downloaded models too, which triggers a cold load if selected.
     """
+    excluded = (exclude or "").strip().casefold()
     root = base_url.rstrip("/")
     if root.endswith("/v1"):
         root = root[: -len("/v1")]
@@ -56,14 +57,20 @@ def detect_loaded_model(base_url: str) -> str | None:
         for entry in native.get("data") or []:
             if not isinstance(entry, dict):
                 continue
-            if entry.get("state") == "loaded" and entry.get("type") != "embeddings":
-                return entry.get("id")
+            model_id = entry.get("id")
+            if (
+                model_id
+                and entry.get("state") == "loaded"
+                and entry.get("type") != "embeddings"
+                and model_id.casefold() != excluded
+            ):
+                return model_id
 
     data = _get_json(base_url.rstrip("/") + "/models")
     if data:
         for entry in data.get("data") or []:
             model_id = entry.get("id") if isinstance(entry, dict) else None
-            if model_id and "embed" not in model_id.lower():
+            if model_id and "embed" not in model_id.lower() and model_id.casefold() != excluded:
                 return model_id
     return None
 
@@ -86,7 +93,8 @@ def _build_flow() -> TTRPGFlow:
     def _make_llm(
         model_id: str, params: dict, *, url: str | None = None, key: str | None = None
     ) -> LLMConfig:
-        model = model_id if model_id.startswith("openai/") else f"openai/{model_id}"
+        # Always prepend litellm's openai/ provider prefix so IDs like openai/gpt-oss-20b keep their namespace.
+        model = model_id if model_id.startswith("openai/openai/") else f"openai/{model_id}"
         allowed = {
             "temperature",
             "top_p",
@@ -99,7 +107,19 @@ def _build_flow() -> TTRPGFlow:
         filtered = {k: v for k, v in params.items() if k in allowed}
         return LLMConfig(model=model, base_url=url or base_url, api_key=key or api_key, **filtered)
 
-    model_id = os.getenv("LOCAL_LLM_MODEL") or detect_loaded_model(base_url) or "local-model"
+    vintage_model_id = (os.getenv("LOCAL_VINTAGE_MODEL") or "").strip()
+    vintage_scope = (os.getenv("TTRPG_VINTAGE_SCOPE") or "").strip() or None
+    same_server_vintage = (
+        vintage_model_id
+        if (vintage_model_id and not os.getenv("LOCAL_VINTAGE_BASE_URL"))
+        else None
+    )
+
+    model_id = (
+        os.getenv("LOCAL_LLM_MODEL")
+        or detect_loaded_model(base_url, exclude=same_server_vintage)
+        or "local-model"
+    )
     tier = os.getenv("TTRPG_CREW_MODEL_TIER") or resolve_tier_for_model(model_id)
     llm = _make_llm(model_id, _role_params("gm"))
     companion_llm = _make_llm(model_id, _role_params("companion"))
@@ -117,22 +137,43 @@ def _build_flow() -> TTRPGFlow:
 
     tracker_llm = _make_llm(manager_model_id or model_id, _role_params("tracker"))
 
+    vintage_llm = (
+        _make_llm(
+            vintage_model_id,
+            _role_params("vintage"),
+            url=os.getenv("LOCAL_VINTAGE_BASE_URL"),
+            key=os.getenv("LOCAL_VINTAGE_API_KEY"),
+        )
+        if vintage_model_id
+        else None
+    )
+
     if debug:
+        vintage_note = (
+            f"  vintage={vintage_model_id} (scope={vintage_scope or 'default'})"
+            if vintage_model_id
+            else ""
+        )
         print(
             f"[ttrpg] model={model_id}  tier={tier}  "
             f"manager={manager_model_id or model_id}  "
-            f"editor={editor_model_id or model_id}  base_url={base_url}"
+            f"editor={editor_model_id or model_id}{vintage_note}  base_url={base_url}"
         )
 
     use_llm_moderator = bool(os.getenv("TTRPG_LLM_MODERATOR"))
 
-    session_log.set_meta(
-        model=model_id,
-        tier=tier,
-        manager_model=manager_model_id or model_id,
-        editor_model=editor_model_id or model_id,
-        runner="direct",
-    )
+    meta: dict[str, str] = {
+        "model": model_id,
+        "tier": tier,
+        "manager_model": manager_model_id or model_id,
+        "editor_model": editor_model_id or model_id,
+        "runner": "direct",
+    }
+    if vintage_model_id:
+        meta["vintage_model"] = vintage_model_id
+        if vintage_scope:
+            meta["vintage_scope"] = vintage_scope
+    session_log.set_meta(**meta)
 
     return TTRPGFlow(
         llm=llm,
@@ -140,6 +181,8 @@ def _build_flow() -> TTRPGFlow:
         manager_llm=manager_llm,
         editor_llm=editor_llm,
         tracker_llm=tracker_llm,
+        vintage_llm=vintage_llm,
+        vintage_scope=vintage_scope,
         tier=tier,
         debug=debug,
         use_llm_moderator=use_llm_moderator,

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import os
+import re
 import time
 from typing import Any, Callable
 
@@ -22,6 +23,20 @@ ToolHandler = Callable[..., str]
 
 MAX_TOOL_CALLS_PER_ROUND = 3
 MAX_TOOL_OUTPUT_CHARS = 4000
+
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>\s*", re.S | re.I)
+
+
+def strip_thinking(text: str) -> str:
+    """Remove leaked <think>...</think> or leading ...</think> reasoning blocks."""
+    cleaned = _THINK_BLOCK_RE.sub("", text)
+    if "</think>" in cleaned.lower():
+        parts = re.split(r"</think>\s*", cleaned, flags=re.I)
+        tail = parts[-1].strip()
+        if tail:
+            return tail
+        return re.sub(r"</?think>", "", cleaned, flags=re.I).strip()
+    return cleaned.strip()
 
 
 def _is_unsupported_param_error(exc: Exception) -> bool:
@@ -233,7 +248,7 @@ def run_completion(
                 )
             continue
 
-        text = (msg.content or "").strip()
+        text = strip_thinking(msg.content or "")
         return CompletionResult(
             text=text,
             secs=time.perf_counter() - start,
@@ -268,7 +283,7 @@ def json_completion(
     for extra in ({"response_format": response_format}, {}):
         try:
             resp = chat_completion(llm, messages, **extra)
-            text = (resp.choices[0].message.content or "").strip()
+            text = strip_thinking(resp.choices[0].message.content or "")
         except Exception as exc:
             if extra and _is_unsupported_param_error(exc):
                 continue

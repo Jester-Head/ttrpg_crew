@@ -215,7 +215,6 @@ def scan_lorebook(
     newly_triggered: set[str] = set()
     scores: dict[str, int] = {}
 
-    # 1. Force-activate constant and active sticky entries.
     remaining: list[LoreEntry] = []
     for entry in candidates:
         if entry.constant:
@@ -227,7 +226,6 @@ def scan_lorebook(
         else:
             remaining.append(entry)
 
-    # 2. Pass 0: direct scan against each entry's configured sources.
     wave: list[LoreEntry] = [e for e in active.values() if not e.prevent_recursion]
     still_inactive: list[LoreEntry] = []
     entry_buffers: dict[str, str] = {}
@@ -247,7 +245,6 @@ def scan_lorebook(
         else:
             still_inactive.append(entry)
 
-    # 3. Bounded recursion passes against newly activated entry contents.
     for _ in range(book.max_recursion_steps):
         if not wave or not still_inactive:
             break
@@ -277,7 +274,6 @@ def scan_lorebook(
         wave = next_wave
         still_inactive = next_inactive
 
-    # 4. Resolve inclusion groups deterministically.
     resolved = _resolve_groups(
         active,
         constant_ids=constant_ids,

@@ -32,7 +32,6 @@ def advance_lore_effects(
     """
     next_effects: dict[str, LoreEffectTimer] = {}
 
-    # 1. Tick existing active timers from prior beats.
     for entry_id, timer in effects.items():
         entry = entries_by_id.get(entry_id)
         if timer.sticky_remaining > 0:
@@ -58,7 +57,6 @@ def advance_lore_effects(
                     last_triggered_beat=timer.last_triggered_beat,
                 )
 
-    # 2. Start timers for entries newly triggered on this beat (never extending active sticky/cooldown).
     for entry_id in newly_triggered_ids:
         if is_sticky(effects, entry_id) or is_on_cooldown(effects, entry_id):
             continue

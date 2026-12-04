@@ -46,7 +46,6 @@ def choose_enemy_move(
             return move_back
 
         if attack_moves:
-            # Prefer ranged attacks against the lowest-AC (then lowest-HP) standing target.
             def _ranged_key(m: LegalMove) -> tuple[int, int, int]:
                 atk = actor.attacks[m.attack_index]
                 target = encounter.by_id(m.target_id)
@@ -67,7 +66,6 @@ def choose_enemy_move(
             return min(attack_moves, key=_skirmisher_key)
 
     else:
-        # Bruiser: prefer engaged targets, then protagonist / highest HP threat.
         if attack_moves:
             def _bruiser_key(m: LegalMove) -> tuple[int, int, int]:
                 target = encounter.by_id(m.target_id)
@@ -104,7 +102,6 @@ def _default_companion_move(
     game_state: GameState,
 ) -> LegalMove:
     """Deterministic fallback when no LLM is available or the LLM returns an invalid move."""
-    # Always prioritize stabilizing a downed protagonist or ally.
     stabilize_moves = [m for m in legal_moves if m.kind == "stabilize"]
     if stabilize_moves:
         protagonist = encounter.protagonist_combatant()
@@ -128,7 +125,6 @@ def _default_companion_move(
             help_move = _pick_first_by_kind(legal_moves, "help")
             if help_move is not None:
                 return help_move
-        # Honor focus-target orders if the order names a living enemy.
         for m in legal_moves:
             if m.kind == "attack":
                 target = encounter.by_id(m.target_id)
